@@ -6,7 +6,7 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/linkhash-provo)](https://pypi.org/project/linkhash-provo/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**Provo: signed, linked receipts for AI agent payments. A free library from the folks at [linkhash.ai](https://www.linkhash.ai/).**
+**Provo: signed, linked receipts for AI agent payments. A free library from the dev team at [linkhash.ai](https://www.linkhash.ai/).**
 
 ```bash
 pip install linkhash-provo
