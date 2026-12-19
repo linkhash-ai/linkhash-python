@@ -88,17 +88,17 @@ dev = [
 # Opt-in: the x402 tests run against this exact SDK version (offline, with a stub
 # seller). Run with: uv run --group x402 pytest
 x402 = [
-    "x402[httpx,requests,evm,svm,tvm,extensions]==2.28.0",
+    "x402[httpx,requests,evm,svm,tvm,extensions]==2.31.0",
 ]
 # Opt-in, like x402: the other rails' adapters run against these exact SDKs
 # (offline, with stubs). Run with: uv run --group rails pytest
 rails = [
-    "pympp[tempo]==0.22.0",
-    "stripe==17.0.0",
-    "lithic==0.135.0",
+    "pympp[tempo]==0.32.2",
+    "stripe==17.1.0",
+    "lithic==0.136.0",
     "httpx>=0.28",
     "mcp==2.3.0",
-    "ucp-sdk==0.5.0",
+    "ucp-sdk==20260825.0.0",
 ]
 ap2 = [
     "ap2",

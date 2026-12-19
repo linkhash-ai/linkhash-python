@@ -5,8 +5,8 @@ description = "The developer guide's quickstart: a first signed receipt in a few
 requires-python = ">=3.12"
 dependencies = [
     "linkhash-provo",
-    "x402[httpx,requests,evm,extensions]==2.28.0",  # the x402 SDK version the library is tested against
-    "web3==7.16.0",  # x402's evm extra leaves it unpinned: the version the library's whole suite is tested with
+    "x402[httpx,requests,evm,extensions]==2.31.0",  # the x402 SDK version the library is tested against
+    "web3==8.0.0",  # x402's evm extra leaves it unpinned: the version the library's whole suite is tested with
 ]
 
 [tool.uv]
