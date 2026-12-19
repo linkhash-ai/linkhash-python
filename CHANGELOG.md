@@ -5,7 +5,7 @@ All notable changes to the three distributions in this repository (`linkhash`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-18
 
 The first release. The 0.0.1 uploads of `linkhash` and `linkhash-provo` on PyPI only reserved the names and
 contain no code.
