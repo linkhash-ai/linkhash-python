@@ -6,15 +6,23 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/linkhash-provo)](https://pypi.org/project/linkhash-provo/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**Provo: signed, linked receipts for AI agent payments.**
+**Provo: signed, linked receipts for AI agent payments. A free library from the dev team at [linkhash.ai](https://www.linkhash.ai/).**
 
 ```bash
 pip install linkhash-provo
 ```
 
-Provo is a Python library for teams whose AI agents spend money: for API calls, at checkouts, with cards. When an agent pays, someone will ask what it paid, to whom, and under which limits, and a log the agent wrote itself can be edited after the fact.
+Provo is a Python library for teams whose AI agents spend money online. 
 
-Provo gives each payment a receipt signed with your key and linked to the receipt before it. Anyone can check your receipts with only your public key, so an edited, forged or missing receipt shows. Provo keeps nothing: you keep the receipts.
+It gives you the following:
+- a standard interface for multiple payment rails, including x402, MPP, ACP, UCP, and virtual cards.
+- the ability to set payment limits
+- immutable payment receipts signed with your key and linked to the receipt before it.
+- the ability for anyone to check your agent payments with your public key.
+
+At some point someone will ask what your agents paid, to whom, and under what limits. A log that the agent wrote itself will not be sufficient evidence, and can be edited after the fact. 
+
+Provo gives each payment a receipt signed with your key and linked to the receipt before it. Anyone can check your receipts with just your public key, so an edited, forged or missing receipt shows. 
 
 **Status:** 0.1, alpha. The API may change.
 
