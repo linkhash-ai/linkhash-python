@@ -1,0 +1,211 @@
+{
+  "vocabulary": "POV",
+  "version": "1.0",
+  "statuses": [
+    {
+      "status": "settled",
+      "terminal": true
+    },
+    {
+      "status": "failed",
+      "terminal": true
+    },
+    {
+      "status": "policy_blocked",
+      "terminal": true
+    },
+    {
+      "status": "cancelled",
+      "terminal": true
+    },
+    {
+      "status": "pending",
+      "terminal": false
+    },
+    {
+      "status": "settlement_unknown",
+      "terminal": false
+    },
+    {
+      "status": "escrowed",
+      "terminal": true
+    },
+    {
+      "status": "released",
+      "terminal": true
+    }
+  ],
+  "stages": [
+    "validate",
+    "authorize",
+    "submit",
+    "settle"
+  ],
+  "finalityClasses": [
+    "irreversible",
+    "reversible_window",
+    "conditional",
+    "none"
+  ],
+  "pendingReasons": [
+    "human_approval",
+    "payer_action",
+    "counterparty",
+    "network"
+  ],
+  "retryActions": [
+    {
+      "retryAction": "retry_same_key",
+      "retryable": true
+    },
+    {
+      "retryAction": "retry_after_window",
+      "retryable": true
+    },
+    {
+      "retryAction": "retry_later",
+      "retryable": true
+    },
+    {
+      "retryAction": "request_new_challenge",
+      "retryable": false
+    },
+    {
+      "retryAction": "fix_request",
+      "retryable": false
+    },
+    {
+      "retryAction": "fix_configuration",
+      "retryable": false
+    },
+    {
+      "retryAction": "change_rail",
+      "retryable": false
+    },
+    {
+      "retryAction": "raise_ceiling_or_abort",
+      "retryable": false
+    },
+    {
+      "retryAction": "escalate_human",
+      "retryable": false
+    },
+    {
+      "retryAction": "reconcile_first",
+      "retryable": false
+    }
+  ],
+  "errorCodes": [
+    {
+      "code": "validation_failed",
+      "stages": [
+        "validate"
+      ],
+      "retryAction": "fix_request",
+      "retryable": false
+    },
+    {
+      "code": "unsupported_capability",
+      "stages": [
+        "validate"
+      ],
+      "retryAction": "change_rail",
+      "retryable": false
+    },
+    {
+      "code": "rail_not_configured",
+      "stages": [
+        "validate"
+      ],
+      "retryAction": "fix_configuration",
+      "retryable": false
+    },
+    {
+      "code": "credential_invalid",
+      "stages": [
+        "validate",
+        "authorize"
+      ],
+      "retryAction": "fix_configuration",
+      "retryable": false
+    },
+    {
+      "code": "credential_expired",
+      "stages": [
+        "validate",
+        "authorize"
+      ],
+      "retryAction": "request_new_challenge",
+      "retryable": false
+    },
+    {
+      "code": "price_exceeded",
+      "stages": [
+        "validate",
+        "authorize"
+      ],
+      "retryAction": "raise_ceiling_or_abort",
+      "retryable": false
+    },
+    {
+      "code": "policy_denied",
+      "stages": [
+        "validate"
+      ],
+      "retryAction": "escalate_human",
+      "retryable": false
+    },
+    {
+      "code": "policy_unavailable",
+      "stages": [
+        "validate"
+      ],
+      "retryAction": "retry_later",
+      "retryable": true
+    },
+    {
+      "code": "counterparty_rejected",
+      "stages": [
+        "authorize",
+        "settle"
+      ],
+      "retryAction": "escalate_human",
+      "retryable": false
+    },
+    {
+      "code": "insufficient_funds",
+      "stages": [
+        "authorize",
+        "settle"
+      ],
+      "retryAction": "escalate_human",
+      "retryable": false
+    },
+    {
+      "code": "limit_exceeded",
+      "stages": [
+        "authorize"
+      ],
+      "retryAction": "retry_after_window",
+      "retryable": true
+    },
+    {
+      "code": "rail_unavailable",
+      "stages": [
+        "validate",
+        "authorize"
+      ],
+      "retryAction": "retry_same_key",
+      "retryable": true
+    },
+    {
+      "code": "timeout",
+      "stages": [
+        "validate",
+        "authorize"
+      ],
+      "retryAction": "retry_same_key",
+      "retryable": true
+    }
+  ]
+}

@@ -1,0 +1,149 @@
+[project]
+name = "linkhash-provo-sdk-check"
+version = "0.1.0"
+description = "Checks whether newer payment SDK versions still work with Provo (linkhash-provo)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+authors = [{name = "LinkHash Authors"}]
+keywords = ["agent-payments", "sdk-compatibility", "x402", "receipts"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Office/Business :: Financial",
+    "Topic :: Software Development :: Quality Assurance",
+    "Typing :: Typed",
+]
+dependencies = [
+    # the checker reads this release's own label tables: install the version that matches your linkhash-provo
+    "linkhash-provo==0.1.0",
+]
+
+[project.scripts]
+provo-sdk-check = "provo_sdk_check.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/linkhash-ai/linkhash-python"
+Documentation = "https://github.com/linkhash-ai/linkhash-python/blob/main/packages/linkhash-provo-sdk-check/README.md"
+Changelog = "https://github.com/linkhash-ai/linkhash-python/blob/main/CHANGELOG.md"
+Source = "https://github.com/linkhash-ai/linkhash-python"
+Issues = "https://github.com/linkhash-ai/linkhash-python/issues"
+
+[build-system]
+requires = ["hatchling>=1.27"]  # PEP 639's license and license-files
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/provo_sdk_check"]
+
+# The source archive holds what builds the package, nothing more: the tests are in the repository (clone it to run
+# them), not on PyPI, and so is the lock file.
+# hatchling always adds .gitignore to a source archive (a wheel built from it leaves out the same files): no
+# exclude pattern removes it.
+[tool.hatch.build.targets.sdist]
+exclude = [
+    "/tests", "/uv.lock",
+    ".coverage", ".coverage.*", ".mypy_cache",  # a checkout's coverage data and caches, as .gitignore says
+]
+
+[tool.coverage.run]
+source = ["provo_sdk_check"]
+# Most tests run the real checker in a child Python, in an environment with an SDK changed (tests/sdks.py): measured too
+patch = ["subprocess"]
+
+[tool.coverage.report]
+# The floor: a little under what the tests cover, the child runs included (2026-12-17). Raise it as coverage grows;
+# never lower it to pass.
+fail_under = 93
+skip_covered = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]  # tests/sdks.py: a copy of this environment with an SDK changed
+addopts = "--import-mode=importlib"
+# Warnings fail the tests: a socket, file or client left open (a ResourceWarning, raised when the garbage collector
+# closes it, arrives as PytestUnraisableExceptionWarning), and any warning raised from the library's or the checker's own code.
+filterwarnings = [
+    "error::ResourceWarning",
+    "error::pytest.PytestUnraisableExceptionWarning",
+    "error::Warning:linkhash",
+    "error::Warning:provo_sdk_check",
+    # Known, in an SDK the tests install, not ours to fix: web3 (an SDK's dependency) imports websockets.legacy
+    "ignore:websockets.legacy is deprecated:DeprecationWarning:websockets.legacy",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-cov>=7.0.0",
+]
+# The SDKs at the versions linkhash-provo is tested with (its pyproject.toml's groups): the tests check the
+# checker passes on them, and catches each kind of change.
+sdks = [
+    "x402[httpx,requests,evm,svm,tvm,extensions]==2.28.0",
+    "pympp[tempo]==0.22.0",
+    "stripe==17.0.0",
+    "lithic==0.135.0",
+    "httpx>=0.28",
+    "mcp==2.3.0",
+    "ucp-sdk==0.5.0",
+    "ap2",
+]
+
+[tool.uv]
+default-groups = ["dev", "sdks"]
+# as linkhash-provo's: AP2's SDK pins pytest, pydantic and cryptography exactly; ours, newer, win
+# jwcrypto and yarl: known vulnerabilities in the SDKs' pins, as in linkhash-provo's pyproject.toml
+override-dependencies = [
+    "pytest>=9.2.0",
+    "pydantic>=2.12.5",
+    "cryptography>=46.0.5",
+    "jwcrypto>=1.5.7",
+    "yarl>=1.25.1",
+]
+
+[tool.uv.sources]
+linkhash-provo = { path = "../linkhash-provo", editable = true }
+ap2 = { git = "https://github.com/google-agentic-commerce/AP2", rev = "e1ea56db72a6385bce3e5c1112b3a56ce60acb43" }
+
+[tool.pyright]
+# uvx pyright, once uv sync has installed the SDKs it reads (their types come from .venv), against the oldest
+# Python the package supports: the checker and its tests
+include = ["src", "tests"]
+venvPath = "."
+venv = ".venv"
+pythonVersion = "3.12"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.format]
+# Markdown is left as written: the examples in it are compared, character for character, by tests
+exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF100", "ANN", "S", "C90"]
+# C90: a function's complexity (its branches) at most 15, with no exceptions: one over it fails the check.
+# ANN: the library itself (src) has a type hint on every parameter and return; Any is allowed where a value is anything
+# S: security (Bandit's checks). S101 off: an assert here only states what the type checker can't see (a value
+# that isn't None by then), never checks input. Tests and dev scripts aren't held to S.
+ignore = ["ANN401", "S101"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ANN", "S", "C90"]
+# generated snapshots of the SDKs' own messages, word for word: some are longer than a line
+"src/provo_sdk_check/_*_refusals.py" = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["provo_sdk_check"]

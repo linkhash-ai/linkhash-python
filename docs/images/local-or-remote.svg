@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="1106" viewBox="0 0 680 1106" role="img">
+<title>What runs in your process, and what a service does instead</title>
+<desc>An agent calls linkhash-provo, built on linkhash core. Four choices each have a local and a remote form. Local, in the agent's process, with the open library alone: the agent pays and keeps its receipts, limits in code, the agent's own payment keys, and a local signer. Remote, LinkHash's hosted services: the policy engine decides and the vault holds the payment keys, each reached by address with the open library alone; the pay API, called through a client LinkHash provides with the service, pays and its ledger keeps the receipts; and the services' own signing keys are held by LinkHash's services. Either the agent or the pay API reaches the sellers. The pay API uses the policy engine and the vault. The vault checks and countersigns the payments of an agent that keeps its own keys. The ledger writes anchor hashes to a public chain. Checking receipts needs only the open library.</desc>
+<style>
+text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+.t, .th { font-size: 14px; fill: #2C2C2A; }
+.th { font-weight: 600; }
+.ts { font-size: 12px; fill: #5F5E5A; }
+.box { fill: #F7F7F5; stroke: #B4B2A9; }
+.group { fill: none; stroke: #888780; stroke-width: 1; stroke-dasharray: 4 4; }
+.arr { fill: none; stroke: #5F5E5A; stroke-width: 1.5; }
+.c-purple > rect, rect.c-purple { fill: #EEEDFE; stroke: #534AB7; }
+.c-purple > .th { fill: #3C3489; }
+.c-purple > .ts { fill: #534AB7; }
+.c-teal > rect, rect.c-teal { fill: #E1F5EE; stroke: #0F6E56; }
+.c-teal > .th { fill: #085041; }
+.c-teal > .ts { fill: #0F6E56; }
+.c-coral > rect, rect.c-coral { fill: #FAECE7; stroke: #993C1D; }
+.c-coral > .th { fill: #712B13; }
+.c-coral > .ts { fill: #993C1D; }
+.c-blue > rect, rect.c-blue { fill: #E6F1FB; stroke: #185FA5; }
+.c-blue > .th { fill: #0C447C; }
+.c-blue > .ts { fill: #185FA5; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="#5F5E5A" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect x="0" y="0" width="680" height="1106" fill="#FFFFFF"/>
+<rect class="box" x="240" y="32" width="200" height="44" rx="8" stroke-width="0.5"/>
+<text class="th" x="340" y="54" text-anchor="middle" dominant-baseline="central">Your agent</text>
+<line x1="340" y1="76" x2="340" y2="100" class="arr" marker-end="url(#arrow)"/>
+<g class="c-purple">
+<rect x="40" y="104" width="600" height="150" rx="16" stroke-width="0.5"/>
+<text class="th" x="60" y="126" dominant-baseline="central">linkhash-provo</text>
+<text class="ts" x="60" y="146" dominant-baseline="central">Payments: setup, quote, pay, verify</text>
+</g>
+<rect class="box" x="60" y="166" width="176" height="64" rx="8" stroke-width="0.5"/>
+<text class="th" x="148" y="188" text-anchor="middle" dominant-baseline="central">Rail adapters</text>
+<text class="ts" x="148" y="208" text-anchor="middle" dominant-baseline="central">x402, MPP, ACP, UCP, card</text>
+<rect class="box" x="252" y="166" width="176" height="64" rx="8" stroke-width="0.5"/>
+<text class="th" x="340" y="188" text-anchor="middle" dominant-baseline="central">Policy</text>
+<text class="ts" x="340" y="208" text-anchor="middle" dominant-baseline="central">Decides each payment</text>
+<rect class="box" x="444" y="166" width="176" height="64" rx="8" stroke-width="0.5"/>
+<text class="th" x="532" y="188" text-anchor="middle" dominant-baseline="central">Keys</text>
+<text class="ts" x="532" y="208" text-anchor="middle" dominant-baseline="central">Signs, or asks the vault</text>
+<g class="c-purple">
+<rect x="40" y="270" width="600" height="98" rx="16" stroke-width="0.5"/>
+<text class="th" x="60" y="292" dominant-baseline="central">linkhash core</text>
+</g>
+<rect class="box" x="60" y="310" width="176" height="44" rx="8" stroke-width="0.5"/>
+<text class="th" x="148" y="332" text-anchor="middle" dominant-baseline="central">Seal and verify</text>
+<rect class="box" x="252" y="310" width="176" height="44" rx="8" stroke-width="0.5"/>
+<text class="th" x="340" y="332" text-anchor="middle" dominant-baseline="central">Signature checks</text>
+<rect class="box" x="444" y="310" width="176" height="44" rx="8" stroke-width="0.5"/>
+<text class="th" x="532" y="332" text-anchor="middle" dominant-baseline="central">Signers</text>
+<line x1="148" y1="368" x2="148" y2="400" class="arr" marker-end="url(#arrow)"/>
+<line x1="340" y1="368" x2="340" y2="400" class="arr" marker-end="url(#arrow)"/>
+<line x1="532" y1="368" x2="532" y2="400" class="arr" marker-end="url(#arrow)"/>
+<rect class="group" x="40" y="404" width="600" height="98" rx="16"/>
+<text class="th" x="60" y="422" dominant-baseline="central">Local: inside your process</text>
+<g class="c-teal">
+<rect x="60" y="436" width="125" height="56" rx="8" stroke-width="0.5"/>
+<text class="th" x="122" y="454" text-anchor="middle" dominant-baseline="central">Agent pays</text>
+<text class="ts" x="122" y="474" text-anchor="middle" dominant-baseline="central">Keeps its receipts</text>
+</g>
+<g class="c-teal">
+<rect x="205" y="436" width="125" height="56" rx="8" stroke-width="0.5"/>
+<text class="th" x="267" y="454" text-anchor="middle" dominant-baseline="central">Limits in code</text>
+<text class="ts" x="267" y="474" text-anchor="middle" dominant-baseline="central">policy(...)</text>
+</g>
+<g class="c-teal">
+<rect x="350" y="436" width="125" height="56" rx="8" stroke-width="0.5"/>
+<text class="th" x="412" y="454" text-anchor="middle" dominant-baseline="central">Your own keys</text>
+<text class="ts" x="412" y="474" text-anchor="middle" dominant-baseline="central">In your config</text>
+</g>
+<g class="c-teal">
+<rect x="495" y="436" width="125" height="56" rx="8" stroke-width="0.5"/>
+<text class="th" x="557" y="454" text-anchor="middle" dominant-baseline="central">LocalSigner</text>
+<text class="ts" x="557" y="474" text-anchor="middle" dominant-baseline="central">Memory or key file</text>
+</g>
+<rect class="box" x="104" y="512" width="36" height="20" rx="10" stroke-width="0.5"/>
+<text class="ts" x="122" y="522" text-anchor="middle" dominant-baseline="central">or</text>
+<rect class="box" x="249" y="512" width="36" height="20" rx="10" stroke-width="0.5"/>
+<text class="ts" x="267" y="522" text-anchor="middle" dominant-baseline="central">or</text>
+<rect class="box" x="394" y="512" width="36" height="20" rx="10" stroke-width="0.5"/>
+<text class="ts" x="412" y="522" text-anchor="middle" dominant-baseline="central">or</text>
+<rect class="box" x="539" y="512" width="36" height="20" rx="10" stroke-width="0.5"/>
+<text class="ts" x="557" y="522" text-anchor="middle" dominant-baseline="central">or</text>
+<line x1="458" y1="492" x2="458" y2="586" class="arr" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
+<rect class="group" x="40" y="542" width="600" height="382" rx="16"/>
+<text class="th" x="60" y="560" dominant-baseline="central">Remote: LinkHash's hosted services</text>
+<text class="ts" x="60" y="577" dominant-baseline="central">Engine and vault by address; the pay API through LinkHash's client</text>
+<g class="c-coral">
+<rect x="60" y="590" width="125" height="72" rx="8" stroke-width="0.5"/>
+<text class="th" x="122" y="616" text-anchor="middle" dominant-baseline="central">Pay API</text>
+<text class="ts" x="122" y="636" text-anchor="middle" dominant-baseline="central">Holds no payment keys</text>
+</g>
+<line x1="185" y1="626" x2="201" y2="626" class="arr" marker-end="url(#arrow)"/>
+<g class="c-coral">
+<rect x="205" y="590" width="125" height="72" rx="8" stroke-width="0.5"/>
+<text class="th" x="267" y="606" text-anchor="middle" dominant-baseline="central">Policy engine</text>
+<text class="ts" x="267" y="626" text-anchor="middle" dominant-baseline="central">policy(url=...)</text>
+<text class="ts" x="267" y="646" text-anchor="middle" dominant-baseline="central">Signs verdicts</text>
+</g>
+<g class="c-coral">
+<rect x="350" y="590" width="125" height="72" rx="8" stroke-width="0.5"/>
+<text class="th" x="412" y="606" text-anchor="middle" dominant-baseline="central">Vault</text>
+<text class="ts" x="412" y="626" text-anchor="middle" dominant-baseline="central">vault(url=...)</text>
+<text class="ts" x="412" y="646" text-anchor="middle" dominant-baseline="central">Holds payment keys</text>
+</g>
+<g class="c-coral">
+<rect x="495" y="590" width="125" height="72" rx="8" stroke-width="0.5"/>
+<text class="th" x="557" y="606" text-anchor="middle" dominant-baseline="central">Service keys</text>
+<text class="ts" x="557" y="626" text-anchor="middle" dominant-baseline="central">Held by LinkHash's</text>
+<text class="ts" x="557" y="646" text-anchor="middle" dominant-baseline="central">services</text>
+</g>
+<path d="M150 662 L150 676 L400 676 L400 666" class="arr" marker-end="url(#arrow)"/>
+<line x1="100" y1="662" x2="100" y2="686" class="arr" marker-end="url(#arrow)"/>
+<g class="c-coral">
+<rect x="60" y="690" width="125" height="56" rx="8" stroke-width="0.5"/>
+<text class="th" x="122" y="708" text-anchor="middle" dominant-baseline="central">Ledger</text>
+<text class="ts" x="122" y="728" text-anchor="middle" dominant-baseline="central">Keeps the receipts</text>
+</g>
+<line x1="122" y1="746" x2="122" y2="770" class="arr" marker-end="url(#arrow)"/>
+<g class="c-blue">
+<rect x="60" y="774" width="125" height="56" rx="8" stroke-width="0.5"/>
+<text class="th" x="122" y="792" text-anchor="middle" dominant-baseline="central">Public chain</text>
+<text class="ts" x="122" y="812" text-anchor="middle" dominant-baseline="central">Anchor hashes</text>
+</g>
+<path d="M60 464 L30 464 L30 896 L201 896" class="arr" marker-end="url(#arrow)"/>
+<path d="M60 626 L50 626 L50 872 L201 872" class="arr" marker-end="url(#arrow)"/>
+<g class="c-blue">
+<rect x="205" y="858" width="270" height="56" rx="8" stroke-width="0.5"/>
+<text class="th" x="340" y="876" text-anchor="middle" dominant-baseline="central">Sellers</text>
+<text class="ts" x="340" y="896" text-anchor="middle" dominant-baseline="central">Paid by the agent or by the pay API</text>
+</g>
+<rect class="c-purple" x="40" y="947" width="26" height="14" rx="4" stroke-width="0.5"/>
+<text class="ts" x="76" y="954" dominant-baseline="central">Open-source package</text>
+<rect class="box" x="350" y="947" width="26" height="14" rx="4" stroke-width="0.5"/>
+<text class="ts" x="386" y="954" dominant-baseline="central">Part inside a package</text>
+<rect class="c-teal" x="40" y="973" width="26" height="14" rx="4" stroke-width="0.5"/>
+<text class="ts" x="76" y="980" dominant-baseline="central">Runs in your process</text>
+<rect class="c-coral" x="350" y="973" width="26" height="14" rx="4" stroke-width="0.5"/>
+<text class="ts" x="386" y="980" dominant-baseline="central">LinkHash service</text>
+<rect class="c-blue" x="40" y="999" width="26" height="14" rx="4" stroke-width="0.5"/>
+<text class="ts" x="76" y="1006" dominant-baseline="central">Third party</text>
+<rect class="group" x="350" y="999" width="26" height="14" rx="4"/>
+<text class="ts" x="386" y="1006" dominant-baseline="central">Dashed border: where it runs</text>
+<line x1="40" y1="1032" x2="64" y2="1032" class="arr" marker-end="url(#arrow)"/>
+<text class="ts" x="76" y="1032" dominant-baseline="central">Solid arrow: calls or uses</text>
+<line x1="350" y1="1032" x2="374" y2="1032" class="arr" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
+<text class="ts" x="386" y="1032" dominant-baseline="central">Dashed arrow: check and countersign</text>
+<rect class="box" x="36" y="1048" width="34" height="18" rx="9" stroke-width="0.5"/>
+<text class="ts" x="53" y="1057" text-anchor="middle" dominant-baseline="central">or</text>
+<text class="ts" x="76" y="1057" dominant-baseline="central">Choose the local or the remote box in that column</text>
+<text class="ts" x="40" y="1084" dominant-baseline="central">Choosing the pay API also means the policy engine and the vault.</text>
+</svg>

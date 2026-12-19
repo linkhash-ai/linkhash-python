@@ -1,0 +1,10 @@
+{
+  "name": "provo-ton-testnet-setup",
+  "private": true,
+  "description": "Deploys a test jetton, mints it to the TON payer and funds the local facilitator (testnet only)",
+  "dependencies": {
+    "@ton/core": "0.61.0",
+    "@ton/crypto": "3.3.0",
+    "@ton/ton": "15.2.1"
+  }
+}

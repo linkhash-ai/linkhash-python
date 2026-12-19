@@ -1,0 +1,23 @@
+# The packages' lint rules, for what is outside them (tests/). Each package has the same in its own
+# pyproject.toml, so its own src is its first-party code.
+line-length = 120
+target-version = "py312"
+
+[lint]
+# pycodestyle, pyflakes, import order, bugbear, pyupgrade, simplify, unused noqa comments, and security
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF100", "S", "C90"]
+# C90: a function's complexity (its branches) at most 15, with no exceptions: one over it fails the check.
+# S: security (Bandit's checks). S101 off: an assert here only states what the type checker can't see (a value
+# that isn't None by then), never checks input. Tests and dev scripts aren't held to S.
+ignore = ["S101"]
+
+[lint.mccabe]
+max-complexity = 15
+
+[lint.per-file-ignores]
+"**/tests/**" = ["S", "C90"]
+"**/scripts/**" = ["S"]
+
+[format]
+# Markdown is left as written: the guide's code examples are compared, character for character, by tests.
+exclude = ["*.md"]

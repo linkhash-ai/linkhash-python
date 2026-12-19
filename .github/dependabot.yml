@@ -1,0 +1,19 @@
+# Proposes updates, and fixes for known vulnerabilities, for the locked dependencies of each package and of the
+# quickstart, the testnet scripts' npm packages, and CI's actions.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directories: ["/packages/linkhash", "/packages/linkhash-provo", "/packages/linkhash-provo-sdk-check", "/examples/quickstart"]
+    schedule:
+      interval: weekly
+    groups:
+      dependencies:
+        patterns: ["*"]
+  - package-ecosystem: npm
+    directories: ["/packages/linkhash-provo/scripts/mezo-testnet", "/packages/linkhash-provo/scripts/ton-testnet"]
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly

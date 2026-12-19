@@ -1,0 +1,129 @@
+{
+  "rail": "cards",
+  "pov": "1.0",
+  "source": "POV §10.3, as Stripe Issuing reports a card's authorizations",
+  "mapping": "linkhash.provo.rails.card.stripe:pov_outcome",
+  "note": "The card rail holds the card, so §10.3's merchant-side statuses arrive as the issuer's authorizations: a capture is succeeded, an open authorization requires_capture, no authorization canceled. requires_payment_method, requires_action and processing have no issuing counterpart.",
+  "vectors": [
+    {
+      "name": "succeeded",
+      "row": "succeeded: the authorization captured",
+      "event": {
+        "authorizations": [
+          {
+            "id": "iauth_1",
+            "created": 1800000000,
+            "currency": "usd",
+            "approved": true,
+            "status": "closed",
+            "transactions": [
+              {
+                "type": "capture",
+                "id": "ipi_1",
+                "amount": -1250
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "status": "settled",
+        "stage": "settle",
+        "finalityClass": "reversible_window",
+        "railReference": "iauth_1",
+        "amountSettled": {
+          "amount": "12.5",
+          "currency": "USD"
+        }
+      }
+    },
+    {
+      "name": "requires_capture",
+      "row": "requires_capture: authorized, awaiting the merchant's capture",
+      "event": {
+        "authorizations": [
+          {
+            "id": "iauth_1",
+            "created": 1800000000,
+            "currency": "usd",
+            "approved": true,
+            "status": "pending"
+          }
+        ]
+      },
+      "expected": {
+        "status": "pending",
+        "stage": "authorize",
+        "pendingReason": "counterparty"
+      }
+    },
+    {
+      "name": "card_declined",
+      "row": "card_declined (generic)",
+      "event": {
+        "authorizations": [
+          {
+            "id": "iauth_1",
+            "created": 1800000000,
+            "currency": "usd",
+            "approved": false,
+            "status": "closed",
+            "request_history": [
+              {
+                "reason": "webhook_declined"
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "status": "failed",
+        "stage": "authorize",
+        "error": {
+          "code": "counterparty_rejected",
+          "retryAction": "escalate_human"
+        }
+      }
+    },
+    {
+      "name": "decline insufficient_funds",
+      "row": "decline insufficient_funds",
+      "event": {
+        "authorizations": [
+          {
+            "id": "iauth_1",
+            "created": 1800000000,
+            "currency": "usd",
+            "approved": false,
+            "status": "closed",
+            "request_history": [
+              {
+                "reason": "insufficient_funds"
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "status": "failed",
+        "stage": "authorize",
+        "error": {
+          "code": "insufficient_funds",
+          "retryAction": "escalate_human"
+        }
+      }
+    },
+    {
+      "name": "canceled",
+      "row": "canceled: no charge was made",
+      "event": {
+        "authorizations": []
+      },
+      "expected": {
+        "status": "cancelled",
+        "stage": "validate",
+        "finalityClass": "none"
+      }
+    }
+  ]
+}

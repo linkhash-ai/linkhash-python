@@ -1,0 +1,19 @@
+# The fast checks on each commit: lint, format, and secrets (accepted ones are in .secrets.baseline).
+# Install once with `uvx pre-commit install`. scripts/check.sh runs these and the rest, at the same versions as CI.
+repos:
+  - repo: local
+    hooks:
+      - id: ruff
+        name: ruff (lint)
+        entry: uvx ruff@0.17.8 check --force-exclude
+        language: system
+        types: [python]
+      - id: ruff-format
+        name: ruff (format)
+        entry: uvx ruff@0.17.8 format --check --force-exclude
+        language: system
+        types: [python]
+      - id: detect-secrets
+        name: secrets
+        entry: uvx --from detect-secrets@1.5.0 detect-secrets-hook --baseline .secrets.baseline
+        language: system

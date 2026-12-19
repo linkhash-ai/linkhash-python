@@ -1,0 +1,343 @@
+{
+  "rail": "x402",
+  "pov": "1.0",
+  "source": "POV §10.1 (and §10.4's broadcast row)",
+  "mapping": "linkhash.provo.rails.x402:pov_outcome",
+  "note": "The rows a payer's adapter sees: /verify is the seller's call, so its rows arrive as the 402 after the payload.",
+  "vectors": [
+    {
+      "name": "settled",
+      "row": "/settle → success: true + transaction",
+      "event": {
+        "event": "settle",
+        "scheme": "exact",
+        "amount": {
+          "amount": "0.08",
+          "currency": "USDC"
+        },
+        "settle": {
+          "success": true,
+          "transaction": "0x7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f",
+          "network": "eip155:84532"
+        }
+      },
+      "expected": {
+        "status": "settled",
+        "stage": "settle",
+        "finalityClass": "irreversible",
+        "railReference": "0x7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f",
+        "amountSettled": {
+          "amount": "0.08",
+          "currency": "USDC"
+        }
+      }
+    },
+    {
+      "name": "refused: insufficient funds",
+      "row": "/settle → success: false (pre-broadcast), errorReason insufficient_funds",
+      "event": {
+        "event": "settle",
+        "scheme": "exact",
+        "amount": {
+          "amount": "0.08",
+          "currency": "USDC"
+        },
+        "settle": {
+          "success": false,
+          "transaction": "",
+          "errorReason": "insufficient_funds"
+        }
+      },
+      "expected": {
+        "status": "failed",
+        "stage": "settle",
+        "error": {
+          "code": "insufficient_funds",
+          "retryAction": "escalate_human"
+        }
+      }
+    },
+    {
+      "name": "refused: the seller's or facilitator's own reason",
+      "row": "/settle → success: false (pre-broadcast), errorReason another refusal",
+      "event": {
+        "event": "settle",
+        "scheme": "exact",
+        "amount": {
+          "amount": "0.08",
+          "currency": "USDC"
+        },
+        "settle": {
+          "success": false,
+          "transaction": "",
+          "errorReason": "unexpected_settle_error"
+        }
+      },
+      "expected": {
+        "status": "failed",
+        "stage": "settle",
+        "error": {
+          "code": "counterparty_rejected",
+          "retryAction": "escalate_human"
+        }
+      }
+    },
+    {
+      "name": "refused: the authorization is mis-signed",
+      "row": "/settle → success: false, an authorization the facilitator found mis-signed",
+      "event": {
+        "event": "settle",
+        "scheme": "exact",
+        "amount": {
+          "amount": "0.08",
+          "currency": "USDC"
+        },
+        "settle": {
+          "success": false,
+          "transaction": "",
+          "errorReason": "invalid_exact_evm_payload_signature"
+        }
+      },
+      "expected": {
+        "status": "failed",
+        "stage": "authorize",
+        "error": {
+          "code": "credential_invalid",
+          "retryAction": "fix_configuration"
+        }
+      }
+    },
+    {
+      "name": "refused: validBefore elapsed",
+      "row": "authorization validBefore elapsed before settle",
+      "event": {
+        "event": "settle",
+        "scheme": "exact",
+        "amount": {
+          "amount": "0.08",
+          "currency": "USDC"
+        },
+        "settle": {
+          "success": false,
+          "transaction": "",
+          "errorReason": "invalid_exact_evm_payload_authorization_valid_before"
+        }
+      },
+      "expected": {
+        "status": "failed",
+        "stage": "authorize",
+        "error": {
+          "code": "credential_expired",
+          "retryAction": "request_new_challenge"
+        }
+      }
+    },
+    {
+      "name": "refused, naming a transaction it broadcast",
+      "row": "/settle → success: false naming a transaction",
+      "event": {
+        "event": "settle",
+        "scheme": "exact",
+        "amount": {
+          "amount": "0.08",
+          "currency": "USDC"
+        },
+        "settle": {
+          "success": false,
+          "transaction": "0x7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f",
+          "errorReason": "unexpected_settle_error"
+        }
+      },
+      "expected": {
+        "status": "settlement_unknown",
+        "error": {
+          "retryable": false,
+          "retryAction": "reconcile_first",
+          "code": "rail_unavailable"
+        },
+        "stage": "settle"
+      }
+    },
+    {
+      "name": "refused: a duplicate settlement",
+      "row": "/settle → success: false, errorReason duplicate_settlement",
+      "event": {
+        "event": "settle",
+        "scheme": "exact",
+        "amount": {
+          "amount": "0.08",
+          "currency": "USDC"
+        },
+        "settle": {
+          "success": false,
+          "transaction": "",
+          "errorReason": "duplicate_settlement"
+        }
+      },
+      "expected": {
+        "status": "settlement_unknown",
+        "error": {
+          "retryable": false,
+          "retryAction": "reconcile_first",
+          "code": "rail_unavailable"
+        },
+        "stage": "settle"
+      }
+    },
+    {
+      "name": "broadcast, not yet confirmed",
+      "row": "§10.4 broadcast accepted: x402's settlement_pending, naming the transaction",
+      "event": {
+        "event": "settle",
+        "scheme": "exact",
+        "amount": {
+          "amount": "0.08",
+          "currency": "USDC"
+        },
+        "settle": {
+          "success": false,
+          "transaction": "0x7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f",
+          "errorReason": "settlement_pending"
+        }
+      },
+      "expected": {
+        "status": "pending",
+        "stage": "submit",
+        "pendingReason": "network",
+        "finalityClass": "conditional",
+        "railReference": "0x7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f"
+      }
+    },
+    {
+      "name": "no settle answer after the payment was sent",
+      "row": "/settle timeout or unreachable after broadcast",
+      "event": {
+        "event": "no_reply_after_payment",
+        "status": 502
+      },
+      "expected": {
+        "status": "settlement_unknown",
+        "error": {
+          "retryable": false,
+          "retryAction": "reconcile_first"
+        },
+        "stage": "submit"
+      }
+    },
+    {
+      "name": "402 after the payload: a price above what was signed",
+      "row": "402 returned after a payment payload was sent, the price now over maxMoney",
+      "event": {
+        "event": "payment_required_after_payment",
+        "error": "the price went up",
+        "asks": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "amount": "500000"
+          }
+        ],
+        "signed": {
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "80000"
+        }
+      },
+      "expected": {
+        "status": "failed",
+        "stage": "authorize",
+        "error": {
+          "code": "price_exceeded",
+          "retryAction": "raise_ceiling_or_abort"
+        }
+      }
+    },
+    {
+      "name": "402 after the payload: not taken",
+      "row": "402 returned after a payment payload was sent",
+      "event": {
+        "event": "payment_required_after_payment",
+        "error": "invalid payment",
+        "asks": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "amount": "80000"
+          }
+        ],
+        "signed": {
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "80000"
+        }
+      },
+      "expected": {
+        "status": "failed",
+        "stage": "validate",
+        "error": {
+          "code": "credential_invalid",
+          "retryAction": "fix_configuration"
+        }
+      }
+    },
+    {
+      "name": "402 after the payload: a short balance",
+      "row": "402 returned after a payment payload was sent, its error a short balance",
+      "event": {
+        "event": "payment_required_after_payment",
+        "error": "insufficient_funds",
+        "asks": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "amount": "80000"
+          }
+        ],
+        "signed": {
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "80000"
+        }
+      },
+      "expected": {
+        "status": "failed",
+        "stage": "authorize",
+        "error": {
+          "code": "insufficient_funds"
+        }
+      }
+    },
+    {
+      "name": "the payer's client refused over its own cap",
+      "row": "the payer's own x402 client refuses before signing (its spend controls)",
+      "event": {
+        "event": "client_refused",
+        "message": "amount exceeds spend_controls.max_amount_per_payment"
+      },
+      "expected": {
+        "status": "policy_blocked",
+        "stage": "validate",
+        "error": {
+          "code": "policy_denied",
+          "retryAction": "escalate_human"
+        }
+      }
+    },
+    {
+      "name": "the payer's client has no scheme for it",
+      "row": "the payer's x402 client has no scheme for the offered network",
+      "event": {
+        "event": "client_refused",
+        "message": "no requirements match registered schemes"
+      },
+      "expected": {
+        "status": "failed",
+        "stage": "validate",
+        "error": {
+          "code": "unsupported_capability",
+          "retryAction": "change_rail"
+        }
+      }
+    }
+  ]
+}

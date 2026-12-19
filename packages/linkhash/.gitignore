@@ -1,0 +1,12 @@
+# As the repository's .gitignore, for this folder: the package's source archive is built here, and leaves out what
+# this file names.
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+.coverage
+.coverage.*

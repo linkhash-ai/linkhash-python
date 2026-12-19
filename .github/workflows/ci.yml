@@ -1,0 +1,230 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:  # the Release workflow runs every check here first
+
+permissions:
+  contents: read
+
+# Every run step in bash, as `bash -eo pipefail`: a failing command anywhere in a pipeline fails its step
+defaults:
+  run:
+    shell: bash
+
+# A pull request's newer push replaces its older run; a run on main, or under a release, always finishes
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Every tool runs at an exact version: uv by setup-uv's version, the others by uvx tool@version. scripts/check.sh and
+# .pre-commit-config.yaml run the same versions (tests/test_tool_pins.py checks).
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14", "3.15"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # uv provides every CPython version, whatever the runner image ships. Each package is
+      # tested from its own folder, with its own settings and locked dependencies; the tests
+      # are offline and need no keys.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.5"
+          python-version: ${{ matrix.python-version }}
+      - name: Test linkhash (the core)
+        working-directory: packages/linkhash
+        run: uv run --locked pytest -q --cov --cov-report=term
+      - name: Test linkhash-provo, with every rail's SDK
+        working-directory: packages/linkhash-provo
+        run: uv run --locked --group x402 --group rails --group ap2 pytest -q --cov --cov-report=term
+      - name: Test linkhash-provo-sdk-check
+        working-directory: packages/linkhash-provo-sdk-check
+        run: uv run --locked pytest -q --cov --cov-report=term
+      - name: Test the shared namespace, the release check and the tool pins
+        run: uv run --locked --project packages/linkhash-provo pytest -q tests
+
+  # The core and the library have branches of their own for Windows (how a key file is kept private, say): the core's
+  # tests and the library's unit tests on the other systems, on one Python.
+  test-other-systems:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.5"
+          python-version: "3.13"
+      - name: Test linkhash (the core)
+        working-directory: packages/linkhash
+        run: uv run --locked pytest -q
+      - name: Test linkhash-provo's units, with every rail's SDK
+        working-directory: packages/linkhash-provo
+        run: uv run --locked --group x402 --group rails --group ap2 pytest -q tests/unit
+
+  # Each install a user may have: the library alone, each rail's SDKs alone, some together, and everything. Every test
+  # either runs or skips saying which SDK it needs, and each install's own rails are exercised with nothing else there
+  # (scripts/test_installs.py; tests/test_ci_installs.py checks this list names every install it knows).
+  test-installs:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        install: [none, x402, mpp, acp, acp-stripe, ucp, ucp-stripe, ucp-ap2, stripe, lithic, x402-mpp, all]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.5"
+          python-version: "3.12"
+      - name: Test the ${{ matrix.install }} install
+        working-directory: packages/linkhash-provo
+        run: uv run --locked python scripts/test_installs.py "$INSTALL"
+        env:
+          INSTALL: ${{ matrix.install }}
+
+  # The oldest versions the packages say they work with (cryptography>=43, and the core's secp256k1 extra's
+  # eth-keys>=0.5 and eth-hash>=0.7): each direct dependency at its lowest allowed version, on the oldest Python. The
+  # lock files are left as they are.
+  test-lowest-dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.5"
+          python-version: "3.12"
+      - name: Test linkhash (the core), its extras included
+        working-directory: packages/linkhash
+        run: uv run --isolated --resolution lowest-direct pytest -q
+      - name: Test linkhash-provo's units, with no rail's SDK
+        working-directory: packages/linkhash-provo
+        run: uv run --isolated --resolution lowest-direct pytest -q tests/unit
+
+  # The guide's Quickstart, as a reader runs it: in its own folder, from its own lock file, twice (the second
+  # receipt links to the first), then both receipts checked with only the public key.
+  quickstart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.5"
+          python-version: "3.12"
+      - name: Pay twice, then verify
+        working-directory: examples/quickstart
+        run: |
+          uv run --locked python first_receipt.py
+          uv run --locked python first_receipt.py
+          uv run --locked provo verify receipts.jsonl --receipt-signer-key agent.pub | tee verify.txt
+          grep -q "receipts: 2 in 1 chain" verify.txt
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.5"
+      - name: Lint
+        run: uvx ruff@0.17.8 check .
+      - name: Check formatting
+        run: uvx ruff@0.17.8 format --check .
+      # The workflows themselves: their syntax and expressions, and their security (injection, credentials, pins)
+      - name: Check the workflows
+        run: |
+          uvx --from actionlint-py@1.7.12.25 actionlint
+          uvx zizmor@1.33.1 --offline .github/workflows
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.5"
+      # Secrets: any that isn't in .secrets.baseline (test values, hashes, published test vectors) fails the build.
+      - name: Look for secrets
+        run: git ls-files -z | xargs -0 uvx --from detect-secrets@1.5.0 detect-secrets-hook --baseline .secrets.baseline
+      # Known vulnerabilities in the third-party packages each lock file names (the repository's own are left out).
+      - name: Scan the dependencies for known vulnerabilities
+        run: |
+          for p in packages/linkhash packages/linkhash-provo packages/linkhash-provo-sdk-check examples/quickstart; do
+            (cd "$p" && uv export --frozen --no-hashes --all-groups --all-extras --no-emit-project \
+              | grep -vE '^\s*#|^-e |linkhash|^\s*$|@ (file|git)' > /tmp/audit.txt \
+              && uvx pip-audit@2.10.1 -r /tmp/audit.txt --no-deps --disable-pip --progress-spinner off)
+          done
+
+  types:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # pyright reads each package's own settings and the dependencies installed in its .venv, on the oldest
+      # Python the packages support.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.5"
+          python-version: "3.12"
+      - name: Type-check linkhash (the core)
+        working-directory: packages/linkhash
+        run: uv sync --locked && uvx pyright@1.1.414
+      - name: Type-check linkhash-provo, with every rail's SDK
+        working-directory: packages/linkhash-provo
+        run: uv sync --locked --group x402 --group rails --group ap2 && uvx pyright@1.1.414
+      - name: Type-check linkhash-provo-sdk-check
+        working-directory: packages/linkhash-provo-sdk-check
+        run: uv sync --locked && uvx pyright@1.1.414
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.5"
+          python-version: "3.13"
+      # uv build makes the source archive, then the wheel from it: a file the archive leaves out fails here. Built
+      # twice, as the release builds them: the two must be the same, byte for byte.
+      - name: Build and check distributions
+        run: |
+          scripts/build.sh dist
+          scripts/build.sh /tmp/dist-again
+          (cd dist && sha256sum -- *) > /tmp/first.sha256
+          (cd /tmp/dist-again && sha256sum -- *) > /tmp/second.sha256
+          diff /tmp/first.sha256 /tmp/second.sha256 || { echo "::error::two builds of one commit differ"; exit 1; }
+          uvx twine@7.0.0 check --strict dist/*
+      # The wheels as a user gets them: installed together into a fresh environment, from the built files alone
+      # for the three packages (their other dependencies come from PyPI).
+      - name: Install the built wheels and run them
+        run: |
+          uv venv /tmp/smoke
+          uv pip install --python /tmp/smoke/bin/python --find-links dist dist/*.whl
+          /tmp/smoke/bin/python -c "import linkhash.core, linkhash.provo, provo_sdk_check"
+          /tmp/smoke/bin/provo --version

@@ -1,0 +1,262 @@
+{
+  "rail": "mpp",
+  "pov": "1.0",
+  "source": "POV §10.2",
+  "mapping": "linkhash.provo.rails.mpp:pov_outcome",
+  "note": "A charge's answers in pull mode. Push mode's refusals are §9's exception, and a session's steps are §5.5's.",
+  "vectors": [
+    {
+      "name": "a fresh challenge to pay",
+      "row": "402 + fresh Challenge",
+      "event": {
+        "event": "answered",
+        "status": 402,
+        "problem": {
+          "type": "https://paymentauth.org/problems/payment-required",
+          "detail": "no"
+        },
+        "url": "https://api.example.com/data",
+        "freshChallenge": {
+          "id": "ch_fresh",
+          "expires": "2099-01-01T00:00:00Z"
+        }
+      },
+      "expected": {
+        "status": "pending",
+        "pendingReason": "payer_action",
+        "expiresAt": "2099-01-01T00:00:00.000Z",
+        "actionDescriptor": {
+          "type": "challenge",
+          "url": "https://api.example.com/data"
+        }
+      }
+    },
+    {
+      "name": "an action asked, with a fresh challenge",
+      "row": "402 + fresh Challenge (payment-action-required: a 3-D Secure step, say)",
+      "event": {
+        "event": "answered",
+        "status": 402,
+        "problem": {
+          "type": "https://paymentauth.org/problems/payment-action-required",
+          "detail": "no"
+        },
+        "url": "https://api.example.com/data",
+        "freshChallenge": {
+          "id": "ch_fresh",
+          "expires": "2099-01-01T00:00:00Z"
+        }
+      },
+      "expected": {
+        "status": "pending",
+        "pendingReason": "payer_action",
+        "expiresAt": "2099-01-01T00:00:00.000Z",
+        "actionDescriptor": {
+          "type": "challenge"
+        }
+      }
+    },
+    {
+      "name": "malformed-credential",
+      "row": "402 problem malformed-credential",
+      "event": {
+        "event": "answered",
+        "status": 402,
+        "problem": {
+          "type": "https://paymentauth.org/problems/malformed-credential",
+          "detail": "no"
+        },
+        "url": "https://api.example.com/data"
+      },
+      "expected": {
+        "status": "failed",
+        "stage": "validate",
+        "error": {
+          "code": "validation_failed",
+          "retryAction": "fix_request"
+        }
+      }
+    },
+    {
+      "name": "invalid-challenge",
+      "row": "402 problem invalid-challenge",
+      "event": {
+        "event": "answered",
+        "status": 402,
+        "problem": {
+          "type": "https://paymentauth.org/problems/invalid-challenge",
+          "detail": "no"
+        },
+        "url": "https://api.example.com/data"
+      },
+      "expected": {
+        "status": "failed",
+        "stage": "authorize",
+        "error": {
+          "code": "credential_expired",
+          "retryAction": "request_new_challenge"
+        }
+      }
+    },
+    {
+      "name": "payment-expired",
+      "row": "402 problem payment-expired",
+      "event": {
+        "event": "answered",
+        "status": 402,
+        "problem": {
+          "type": "https://paymentauth.org/problems/payment-expired",
+          "detail": "no"
+        },
+        "url": "https://api.example.com/data"
+      },
+      "expected": {
+        "status": "failed",
+        "stage": "authorize",
+        "error": {
+          "code": "credential_expired",
+          "retryAction": "request_new_challenge"
+        }
+      }
+    },
+    {
+      "name": "payment-insufficient",
+      "row": "402 problem payment-insufficient",
+      "event": {
+        "event": "answered",
+        "status": 402,
+        "problem": {
+          "type": "https://paymentauth.org/problems/payment-insufficient",
+          "detail": "no"
+        },
+        "url": "https://api.example.com/data"
+      },
+      "expected": {
+        "status": "failed",
+        "stage": "authorize",
+        "error": {
+          "code": "insufficient_funds"
+        }
+      }
+    },
+    {
+      "name": "verification-failed",
+      "row": "402 problem verification-failed",
+      "event": {
+        "event": "answered",
+        "status": 402,
+        "problem": {
+          "type": "https://paymentauth.org/problems/verification-failed",
+          "detail": "no"
+        },
+        "url": "https://api.example.com/data"
+      },
+      "expected": {
+        "status": "failed",
+        "stage": "authorize",
+        "error": {
+          "code": "credential_invalid"
+        }
+      }
+    },
+    {
+      "name": "payment-outcome-unknown",
+      "row": "402 problem payment-outcome-unknown",
+      "event": {
+        "event": "answered",
+        "status": 402,
+        "problem": {
+          "type": "https://paymentauth.org/problems/payment-outcome-unknown",
+          "detail": "no"
+        },
+        "url": "https://api.example.com/data"
+      },
+      "expected": {
+        "status": "settlement_unknown",
+        "error": {
+          "retryable": false,
+          "retryAction": "reconcile_first",
+          "code": "rail_unavailable"
+        }
+      }
+    },
+    {
+      "name": "session/insufficient-balance",
+      "row": "a session's 402 problem session/insufficient-balance",
+      "event": {
+        "event": "answered",
+        "status": 402,
+        "problem": {
+          "type": "https://paymentauth.org/problems/session/insufficient-balance",
+          "detail": "no"
+        },
+        "url": "https://api.example.com/data"
+      },
+      "expected": {
+        "status": "failed",
+        "stage": "authorize",
+        "error": {
+          "code": "insufficient_funds"
+        }
+      }
+    },
+    {
+      "name": "403",
+      "row": "403 (credential consumed or policy denial; no new challenge)",
+      "event": {
+        "event": "answered",
+        "status": 403,
+        "problem": {
+          "type": "https://paymentauth.org/problems/verification-failed",
+          "detail": "no"
+        },
+        "url": "https://api.example.com/data"
+      },
+      "expected": {
+        "status": "failed",
+        "stage": "authorize",
+        "error": {
+          "code": "counterparty_rejected",
+          "retryAction": "escalate_human"
+        }
+      }
+    },
+    {
+      "name": "paid, a Tempo method",
+      "row": "200 + Payment-Receipt, Tempo/USDC",
+      "event": {
+        "event": "paid",
+        "reference": "0x7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f",
+        "method": "tempo",
+        "amount": {
+          "amount": "0.01",
+          "currency": "pathUSD"
+        }
+      },
+      "expected": {
+        "status": "settled",
+        "stage": "settle",
+        "finalityClass": "irreversible",
+        "railReference": "0x7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f"
+      }
+    },
+    {
+      "name": "paid, a card method",
+      "row": "200 + Payment-Receipt, a card method (Stripe)",
+      "event": {
+        "event": "paid",
+        "reference": "pi_1",
+        "method": "stripe",
+        "amount": {
+          "amount": "0.42",
+          "currency": "USD"
+        }
+      },
+      "expected": {
+        "status": "settled",
+        "finalityClass": "reversible_window",
+        "railReference": "pi_1"
+      }
+    }
+  ]
+}

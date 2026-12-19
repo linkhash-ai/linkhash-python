@@ -1,0 +1,20 @@
+# What a checkout makes that isn't source: environments, caches, builds, and pytest --cov's data (it names this
+# machine's paths). Each package's .gitignore says the same for its own folder.
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+build/
+dist/
+.coverage
+.coverage.*
+# What local tools make beside a checkout: environment files and keys. None of it is committed.
+.env
+.env.*
+keys/
+*.key
+*.seed
+*.pem

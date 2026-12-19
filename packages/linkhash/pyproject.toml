@@ -1,0 +1,112 @@
+[project]
+name = "linkhash"
+version = "0.1.0"
+description = "Signed records, each linked to the one before it: the base of LinkHash's linked receipts"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+authors = [{name = "LinkHash Authors"}]
+keywords = ["signed-records", "hash-chain", "tamper-evident", "ed25519", "rfc8785", "receipts"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Security :: Cryptography",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
+dependencies = [
+    "cryptography>=43",
+]
+
+[project.optional-dependencies]
+# a secp256k1 key held in a LocalSigner (EVM chains, Tempo: linkhash.core.secp256k1), imported only when one is used
+secp256k1 = ["eth-keys>=0.5", "eth-hash[pycryptodome]>=0.7"]
+
+[project.urls]
+Homepage = "https://github.com/linkhash-ai/linkhash-python"
+Documentation = "https://github.com/linkhash-ai/linkhash-python/blob/main/packages/linkhash/README.md"
+Changelog = "https://github.com/linkhash-ai/linkhash-python/blob/main/CHANGELOG.md"
+Source = "https://github.com/linkhash-ai/linkhash-python"
+Issues = "https://github.com/linkhash-ai/linkhash-python/issues"
+
+[build-system]
+requires = ["hatchling>=1.27"]  # PEP 639's license and license-files
+build-backend = "hatchling.build"
+
+# `linkhash` is an implicit namespace package shared by every LinkHash distribution: never add
+# src/linkhash/__init__.py (tests/test_namespace.py, at the repository's root, checks).
+[tool.hatch.build.targets.wheel]
+packages = ["src/linkhash"]
+
+# The source archive holds what builds the package, nothing more: the tests are in the repository (clone it to run
+# them), not on PyPI, and so is the lock file. linkhash-provo's tests/project/test_packaging.py (../linkhash-provo)
+# builds this package with the other two, and checks all three.
+# hatchling always adds .gitignore to a source archive (a wheel built from it leaves out the same files): no
+# exclude pattern removes it.
+[tool.hatch.build.targets.sdist]
+exclude = [
+    "/tests", "/uv.lock",
+    ".coverage", ".coverage.*", ".mypy_cache",  # a checkout's coverage data and caches, as .gitignore says
+]
+
+[tool.coverage.run]
+source = ["linkhash.core"]
+
+[tool.coverage.report]
+# The floor: a little under what the tests cover (99%, 2026-12-17). Raise it as coverage grows; never lower it to pass.
+fail_under = 98
+skip_covered = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]  # tests/support: stand-ins the tests share
+addopts = "--import-mode=importlib"
+# Warnings fail the tests: a socket, file or client left open (a ResourceWarning, raised when the garbage collector
+# closes it, arrives as PytestUnraisableExceptionWarning), and any warning raised from the library's own code.
+filterwarnings = [
+    "error::ResourceWarning",
+    "error::pytest.PytestUnraisableExceptionWarning",
+    "error::Warning:linkhash",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-cov>=7.0.0",
+    "linkhash[secp256k1]",
+]
+
+[tool.pyright]
+include = ["src", "tests"]
+venvPath = "."
+venv = ".venv"
+pythonVersion = "3.12"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.format]
+# Markdown is left as written: the examples in it are compared, character for character, by tests
+exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF100", "ANN", "S", "C90"]
+# C90: a function's complexity (its branches) at most 15, with no exceptions: one over it fails the check.
+# ANN: the library itself (src) has a type hint on every parameter and return; Any is allowed where a value is anything
+# S: security (Bandit's checks). S101 off: an assert here only states what the type checker can't see (a value
+# that isn't None by then), never checks input. Tests and dev scripts aren't held to S.
+ignore = ["ANN401", "S101"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ANN", "S", "C90"]

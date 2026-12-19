@@ -1,0 +1,64 @@
+{
+  "rail": "acp",
+  "pov": "1.0",
+  "source": "POV §10.3, for a checkout paid with a card handler",
+  "mapping": "linkhash.provo.rails.acp:pov_outcome",
+  "note": "§10 has no ACP table: a checkout paid with a card handler follows §10.3's rows its states correspond to.",
+  "vectors": [
+    {
+      "name": "completed",
+      "row": "succeeded: a completed session with its order (a card handler)",
+      "event": {
+        "session": {
+          "status": "completed",
+          "order": {
+            "id": "ord_1",
+            "status": "confirmed"
+          },
+          "currency": "usd",
+          "totals": [
+            {
+              "type": "total",
+              "amount": 1250
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": "settled",
+        "stage": "settle",
+        "finalityClass": "reversible_window",
+        "railReference": "ord_1",
+        "amountSettled": {
+          "amount": "12.5",
+          "currency": "USD"
+        }
+      }
+    },
+    {
+      "name": "3-D Secure",
+      "row": "requires_action (3-D Secure): actionDescriptor the 3DS URL",
+      "event": {
+        "session": {
+          "status": "authentication_required",
+          "expires_at": "2099-01-01T00:00:00Z",
+          "links": [
+            {
+              "type": "continue",
+              "url": "https://shop.example/3ds"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": "pending",
+        "pendingReason": "payer_action",
+        "expiresAt": "2099-01-01T00:00:00.000Z",
+        "actionDescriptor": {
+          "type": "3ds",
+          "url": "https://shop.example/3ds"
+        }
+      }
+    }
+  ]
+}

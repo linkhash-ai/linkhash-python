@@ -1,0 +1,5 @@
+{
+  "$schema": "../../specs/provo-config.schema.json",
+  "agent": {"name": "quickstart-agent", "receipt_signing_key": "agent.seed"},
+  "x402": {"networks": [{"network": "eip155:84532", "payer_key": "payer.key"}]}
+}

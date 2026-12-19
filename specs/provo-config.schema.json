@@ -1,0 +1,283 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Provo config",
+  "description": "Who the agent is and how each rail pays: what setup() reads (provo.json, or the file $PROVO_CONFIG names). No key is written in it: each is a file that holds it, a field of a JSON file, or an environment variable, and a file's path may be in an environment variable too. Every library reads this file the same way; name this schema in the file's \"$schema\" and your editor checks it. A section of your own goes at the top, named x-…: to check it too, write a schema that extends this one (allOf this one, plus properties for your section).",
+  "type": "object",
+  "additionalProperties": false,
+  "patternProperties": {
+    "^x-": {"description": "Yours (an app's own settings): setup() skips it, and any value goes here."}
+  },
+  "required": ["agent"],
+  "dependentSchemas": {
+    "card": {
+      "description": "The card rail pays through an issuer: stripe.issuing or lithic.",
+      "anyOf": [{"required": ["lithic"]}, {"required": ["stripe"], "properties": {"stripe": {"required": ["issuing"]}}}]
+    }
+  },
+  "properties": {
+    "$schema": {"type": "string", "description": "This schema's path or URL, for your editor."},
+    "agent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "The agent's name, written to each receipt (agent.name)."},
+        "receipt_signing_key": {"$ref": "#/$defs/key_or_held", "description": "Provo's own key (32 bytes, hex), which signs the receipts (it pays nothing), or {\"signer\": …} for one your signer holds (setup(keyed_signer=…)); leave it out to pass your own receipt signer to setup()."},
+        "principal": {"type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[^\\s]+$", "description": "Who the agent acts for, written to each receipt (principal): an opaque id (\"org:acme\"), never a name or an email, since anyone who reads a receipt sees it. Or setup(principal=…)."}
+      }
+    },
+    "receipts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "purpose": {"enum": ["hash", "raw"], "description": "How a payment's purpose (pay(purpose=…)) is written to its receipts: \"hash\" (the default), hashed (intent.purposeHash: a plain SHA-256, unless setup(personal=…) says otherwise); \"raw\", as written too (intent.purpose), beside the hash, for anyone who reads the receipt: setup() logs a warning. For the library's own way only: setup(personal=…) refuses it."}
+      }
+    },
+    "preferred_rails": {
+      "type": "array",
+      "items": {"enum": ["x402", "mpp"]},
+      "uniqueItems": true,
+      "description": "The order pay() tries x402 and MPP in, when a seller offers both."
+    },
+    "x402": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_amount_per_payment": {
+          "oneOf": [{"type": "string", "minLength": 1}, {"const": false}],
+          "description": "The x402 SDK's own cap per payment, in USD (\"$1\" unless you say), on the tokens it knows; false for none."
+        },
+        "networks": {"type": "array", "items": {"$ref": "#/$defs/network"}}
+      }
+    },
+    "mpp": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"tempo": {"type": "array", "items": {"$ref": "#/$defs/tempo"}}}
+    },
+    "ucp": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "UCP checkouts, over its REST binding, and its MCP binding when transports lists it. Its credential step: your own (pay()'s credential=), or the agent's Stripe account (stripe.shared_payment_tokens).",
+      "properties": {
+        "platform_profile_url": {"$ref": "#/$defs/url", "description": "Your platform's UCP profile, sent as UCP-Agent."},
+        "timeout_seconds": {"$ref": "#/$defs/seconds"},
+        "finality_by_handler": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {"enum": ["irreversible", "reversible_window", "conditional", "none"]},
+          "description": "How final a completed checkout is, by its instrument's handler_id (any other: reversible_window)."
+        },
+        "business_public_keys": {
+          "oneOf": [
+            {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/jwk"}},
+            {"type": "object", "required": ["keys"], "properties": {"keys": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/jwk"}}}},
+            {"$ref": "#/$defs/jwk"},
+            {"$ref": "#/$defs/json_ref"}
+          ],
+          "description": "The business's public keys (its profile's keys[]), written here since they're public, or a JSON file: its signed checkouts are checked (UCP's AP2 extension)."
+        },
+        "transports": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"enum": ["rest", "mcp"]},
+          "description": "UCP's transports you check out over, in your order (rest unless you say): mcp lets apay(..., transport=\"mcp\") check out over a business's MCP endpoint."
+        },
+        "max_amount_per_payment": {"$ref": "#/$defs/rail_cap"}
+      }
+    },
+    "acp": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "ACP checkouts. Its credential step: your own (pay()'s credential=, acp.delegate_payment), or the agent's Stripe account (stripe.shared_payment_tokens), whose token is for pay()'s merchant=.",
+      "properties": {
+        "timeout_seconds": {"$ref": "#/$defs/seconds"},
+        "max_amount_per_payment": {"$ref": "#/$defs/rail_cap"}
+      }
+    },
+    "card": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The card rail's own settings. It pays through the issuers set up (stripe.issuing, lithic): Provo only reads your cards unless one is set up to issue them.",
+      "properties": {
+        "max_amount_per_payment": {"$ref": "#/$defs/rail_cap"}
+      }
+    },
+    "stripe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["secret_key"],
+      "description": "The agent's Stripe account, for every rail it takes part in: shared payment tokens for UCP's and ACP's checkouts, and Stripe Issuing for the card rail.",
+      "properties": {
+        "secret_key": {"$ref": "#/$defs/key", "description": "A Stripe secret or restricted key (sk_… or rk_…): one that reads Issuing will do, for Issuing alone."},
+        "base_url": {"type": "string", "pattern": "^https?://", "description": "Stripe's API in place of Stripe's own (a stand-in's, say): every Stripe client Provo makes uses it."},
+        "shared_payment_tokens": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["payment_method_id"],
+          "description": "UCP's and ACP's credential step: a shared payment token the agent's Stripe account issues for each checkout when it's paid, for its total, to the business's Stripe profile (UCP: the one its com.stripe.payments handler names; ACP: pay()'s merchant=). No token is kept here.",
+          "properties": {
+            "payment_method_id": {"type": "string", "pattern": "^pm_", "description": "A PaymentMethod on the agent's Stripe account (pm_card_visa in test mode)."},
+            "expires_in_seconds": {"type": "integer", "minimum": 1, "description": "Each token's lifetime in seconds (900 unless you say)."}
+          }
+        },
+        "issuing": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Stripe Issuing, for the card rail: Provo only reads your cards unless can_issue_cards is true.",
+          "properties": {
+            "can_issue_cards": {"type": "boolean", "description": "Lets pay(card_limit=…) issue and limit cards (a key that writes), to cardholder_id."},
+            "cardholder_id": {"type": "string", "pattern": "^ich_", "description": "The cardholder issued cards go to: with can_issue_cards, and only then."},
+            "financial_account_id": {"type": "string", "pattern": "^fa_", "description": "The financial account issued cards spend from, if the account has one."}
+          },
+          "dependentRequired": {"cardholder_id": ["can_issue_cards"]},
+          "if": {"properties": {"can_issue_cards": {"const": true}}, "required": ["can_issue_cards"]},
+          "then": {"required": ["cardholder_id"]},
+          "else": {"not": {"required": ["cardholder_id"]}}
+        }
+      }
+    },
+    "lithic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["api_key", "environment"],
+      "description": "Lithic, for the card rail.",
+      "properties": {
+        "api_key": {"$ref": "#/$defs/key"},
+        "environment": {"enum": ["sandbox", "production"]},
+        "can_issue_cards": {"type": "boolean", "description": "Lets pay(card_limit=…) issue and limit cards."},
+        "account_token": {"type": "string", "minLength": 1, "description": "The account token new cards go to."},
+        "base_url": {"type": "string", "pattern": "^https?://", "description": "Lithic's API in place of its environment's (a stand-in's, say): the client's base_url."}
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url"],
+      "description": "The policy engine that decides for this agent: what policy(url=…) reads, for that engine alone, the settings not given to policy() itself. setup() only checks url: nothing else is read, and the engine isn't asked.",
+      "properties": {
+        "url": {"type": "string", "pattern": "^https?://(?:\\[[0-9A-Fa-f:.]+\\]|[^/?#@\\s:\\[\\]]+)(?::[0-9]{1,5})?(?:/[^?#\\s]*)?$", "description": "The engine's address, and nothing else: no user, password, query or fragment. The section is read only for a policy made with this address, so what it holds is never sent to another engine."},
+        "enrollment_token": {"$ref": "#/$defs/key", "description": "Where the enrollment token an operator issued for this agent is (never the token itself). Read only when the instance has to enroll."},
+        "instance_key": {"oneOf": [{"type": "string", "minLength": 1, "description": "The file this agent's instance makes and keeps its key in (relative paths: from the config file's folder)."}, {"$ref": "#/$defs/env", "description": "The environment variable that names that file."}]},
+        "instrument": {"oneOf": [{"$ref": "#/$defs/instrument"}, {"type": "object", "minProperties": 1, "propertyNames": {"enum": ["x402", "mpp", "ucp", "acp", "card"]}, "additionalProperties": {"$ref": "#/$defs/instrument"}, "description": "One instrument for each rail it pays on."}]}
+      }
+    }
+  },
+  "$defs": {
+    "instrument": {
+      "description": "What pays, as the policy engine names it: an instrument's id, or a wallet by its address and network.",
+      "oneOf": [
+        {"type": "string", "minLength": 1},
+        {"type": "object", "additionalProperties": false, "required": ["address", "network"], "properties": {"address": {"type": "string", "minLength": 1}, "network": {"type": "string", "minLength": 1}}}
+      ]
+    },
+    "key": {
+      "description": "Where a key is: a file that holds it, a field of a JSON file, or an environment variable; a file's path may be in an environment variable too. Never the key itself.",
+      "oneOf": [
+        {"type": "string", "minLength": 1, "description": "A file that holds it (relative paths: from the config file's folder)."},
+        {"type": "object", "additionalProperties": false, "required": ["file"], "properties": {"file": {"oneOf": [{"type": "string", "minLength": 1, "description": "Its path (relative paths: from the config file's folder)."}, {"$ref": "#/$defs/env", "description": "The environment variable that holds its path (relative paths: from the folder you run in)."}]}, "field": {"type": "string", "minLength": 1, "description": "Dotted: evm_payer.key. Without it, the whole file is the key."}}},
+        {"$ref": "#/$defs/env", "description": "The environment variable that holds it."}
+      ]
+    },
+    "env": {"type": "object", "additionalProperties": false, "required": ["env"], "properties": {"env": {"type": "string", "minLength": 1, "description": "The environment variable's name."}}},
+    "held": {"type": "object", "additionalProperties": false, "required": ["signer"], "properties": {"signer": {"type": "string", "minLength": 1, "description": "Its name in the signer passed as setup(keyed_signer=…), which holds it (a KMS's, say)."}}, "description": "A key held behind the signer interface by a signer of yours: the config never holds or reads it, and the rails use it only through that signer."},
+    "key_or_held": {"description": "Where a key is (key), or the name a signer of yours holds it by (held). Only the keys the rails sign with, and toncenter's, may be held.", "oneOf": [{"$ref": "#/$defs/key"}, {"$ref": "#/$defs/held"}]},
+    "json_ref": {
+      "description": "A JSON value kept out of the config (it may hold a secret): a JSON file, a field of one, or an environment variable holding JSON; a file's path may be in an environment variable too.",
+      "$ref": "#/$defs/key"
+    },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["network"],
+      "properties": {
+        "network": {"type": "string", "pattern": "^(eip155|solana|tvm):.+", "description": "Its CAIP-2 id: eip155 (EVM), solana or tvm (TON)."},
+        "payer_key": {"$ref": "#/$defs/key_or_held", "description": "The paying wallet's key (a private key, a Solana keypair or a TON mnemonic), or {\"signer\": …} for one your signer holds (setup(keyed_signer=…)). Leave it out to sign with a signer of yours, passed in code: setup(x402_signers={network: signer})."},
+        "rpc_url": {"type": "string", "minLength": 1, "description": "EVM: a signer that reads the chain (Permit2, EIP-2612); Solana: its RPC."},
+        "assets": {"type": "array", "items": {"$ref": "#/$defs/asset"}, "description": "Tokens outside the SDK's tables, each allowed up to its max_amount_per_payment."},
+        "toncenter_api_key": {"$ref": "#/$defs/key_or_held", "description": "TON only, and it may be held by your signer as {\"signer\": …}: the signer Provo makes from payer_key reads the chain through toncenter, so it's required with payer_key. A signer of yours (x402_signers) reads the chain itself: leave it out."},
+        "toncenter_url": {"type": "string", "pattern": "^https?://", "description": "TON only: toncenter's v3 API in place of toncenter's own for the network (a stand-in's, say); the signer gets its host."},
+        "batch_settlement": {"$ref": "#/$defs/batch_settlement"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"network": {"pattern": "^tvm:"}}, "required": ["payer_key"]},
+          "then": {"required": ["toncenter_api_key"]},
+          "else": {"not": {"required": ["toncenter_api_key"]}}
+        },
+        {
+          "if": {"properties": {"network": {"pattern": "^eip155:"}}},
+          "then": true,
+          "else": {"not": {"required": ["batch_settlement"]}}
+        },
+        {
+          "if": {"properties": {"network": {"pattern": "^tvm:"}}},
+          "then": true,
+          "else": {"not": {"required": ["toncenter_url"]}}
+        }
+      ]
+    },
+    "batch_settlement": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "EVM only: x402's payment channel (the SDK's batch-settlement scheme, beside exact); {} for the SDK's defaults.",
+      "properties": {
+        "deposit_multiplier": {"type": "integer", "minimum": 3, "description": "The deposit, in requests' worth, when the seller names no minimum (5 unless you say)."},
+        "channel_salt": {"type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "Which channel: 32 bytes, in hex (the SDK's default is zero: one payer and seller always get the same channel)."},
+        "storage_folder": {"type": "string", "minLength": 1, "description": "A folder where the SDK keeps each channel's running total, so a restarted agent carries on (else: in memory)."}
+      }
+    },
+    "asset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["address", "symbol", "decimals"],
+      "properties": {
+        "address": {"type": "string", "minLength": 1},
+        "symbol": {"type": "string", "minLength": 1},
+        "decimals": {"type": "integer", "minimum": 0, "maximum": 36},
+        "max_amount_per_payment": {"$ref": "#/$defs/amount"}
+      }
+    },
+    "tempo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["chain_id", "payer_key", "token_address"],
+      "properties": {
+        "chain_id": {"type": "integer", "minimum": 1, "description": "Tempo's chain id (42431: its testnet)."},
+        "payer_key": {"$ref": "#/$defs/key_or_held", "description": "The paying wallet's key (hex), or {\"signer\": …} for one your signer holds (setup(keyed_signer=…))."},
+        "token_address": {"type": "string", "minLength": 1, "description": "The token's contract address (pympp's currency)."},
+        "decimals": {"type": "integer", "minimum": 0, "maximum": 36, "description": "6 unless you say."},
+        "symbol": {"type": "string", "minLength": 1, "description": "For a token outside Provo's table."},
+        "max_amount_per_payment": {"$ref": "#/$defs/amount", "description": "pympp's cap per payment, in the token."},
+        "rpc_url": {"type": "string", "minLength": 1},
+        "session": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["max_deposit"],
+          "description": "What rails.session() makes an MPP session (a Tempo payment channel) with.",
+          "properties": {
+            "max_deposit": {"$ref": "#/$defs/amount", "description": "The most the session locks up in escrow, in the token."},
+            "top_up_amount": {"$ref": "#/$defs/amount", "description": "What each top-up adds (else the seller's suggestion, never past max_deposit)."}
+          }
+        }
+      }
+    },
+    "jwk": {"type": "object", "required": ["kty"], "description": "A public JSON Web Key."},
+    "url": {"type": "string", "pattern": "^https?://.+"},
+    "seconds": {"type": "number", "exclusiveMinimum": 0, "description": "Seconds per call."},
+    "rail_cap": {
+      "description": "The rail's own cap per payment, decided before any credential is asked for: an amount per currency ({\"USD\": \"100\"}), and \"default\" for any currency it doesn't name, logged with the currency each time it's used. Left out: Provo's default, 100, in any currency. false: no cap.",
+      "oneOf": [
+        {"const": false},
+        {
+          "type": "object",
+          "minProperties": 1,
+          "properties": {"default": {"$ref": "#/$defs/amount", "default": "100", "description": "The cap for any currency this doesn't name, logged with the currency each time it's used. Provo's own, when the rail gives none: 100."}},
+          "additionalProperties": {"$ref": "#/$defs/amount"}
+        }
+      ]
+    },
+    "amount": {"type": "string", "pattern": "^(?:[0-9]*[1-9][0-9]*(?:\\.[0-9]+)?|[0-9]+\\.[0-9]*[1-9][0-9]*)(?:[eE][+-]?[0-9]+)?$", "description": "An amount, as a string (\"5\"), more than 0."}
+  }
+}

@@ -1,0 +1,6 @@
+# What the quickstart writes: your receipt key (secret), its public key, a throwaway payer key, your receipts
+agent.seed
+payer.key
+agent.pub
+receipts.jsonl
+.venv/

@@ -1,0 +1,33 @@
+[project]
+name = "provo-quickstart"
+version = "0.1.0"
+description = "The developer guide's quickstart: a first signed receipt in a few minutes, offline, with no wallet"
+requires-python = ">=3.12"
+dependencies = [
+    "linkhash-provo",
+    "x402[httpx,requests,evm,extensions]==2.28.0",  # the x402 SDK version the library is tested against
+    "web3==7.16.0",  # x402's evm extra leaves it unpinned: the version the library's whole suite is tested with
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+linkhash-provo = { path = "../../packages/linkhash-provo", editable = true }
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF100"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["seller"]
+
+[tool.pyright]
+# uvx pyright, once uv sync has installed the quickstart's dependencies (their types come from .venv), against the
+# oldest Python it supports: the guide's first example type checks as written
+venvPath = "."
+venv = ".venv"
+pythonVersion = "3.12"

@@ -1,0 +1,161 @@
+[project]
+name = "linkhash-provo"
+version = "0.1.0"
+description = "Signed, linked receipts for agent payments made through x402, MPP, ACP, UCP and cards"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+authors = [{name = "LinkHash Authors"}]
+keywords = ["agent-payments", "receipts", "x402", "mpp", "acp", "ucp", "ap2", "tamper-evident"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Office/Business :: Financial",
+    "Topic :: Security :: Cryptography",
+    "Typing :: Typed",
+]
+dependencies = [
+    "linkhash==0.1.0",  # the linked records underneath: released together, at one version
+    "cryptography>=43",
+]
+
+[project.scripts]
+provo = "linkhash.provo.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/linkhash-ai/linkhash-python"
+Documentation = "https://github.com/linkhash-ai/linkhash-python/blob/main/docs/README.md"
+Changelog = "https://github.com/linkhash-ai/linkhash-python/blob/main/CHANGELOG.md"
+Source = "https://github.com/linkhash-ai/linkhash-python"
+Issues = "https://github.com/linkhash-ai/linkhash-python/issues"
+
+[build-system]
+requires = ["hatchling>=1.27"]  # PEP 639's license and license-files
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/linkhash"]
+
+# The source archive holds what builds the package, nothing more: the tests and the scripts are in the repository
+# (clone it to run them), not on PyPI, and so are the lock file and any npm packages the scripts installed.
+# tests/project/test_packaging.py builds this package, linkhash and linkhash-provo-sdk-check, and checks all three.
+# hatchling always adds .gitignore to a source archive (a wheel built from it leaves out the same files): no
+# exclude pattern removes it.
+[tool.hatch.build.targets.sdist]
+exclude = [
+    "**/node_modules", "/scripts", "/tests", "/uv.lock",
+    ".coverage", ".coverage.*", ".mypy_cache",  # a checkout's coverage data and caches, as .gitignore says
+]
+
+[tool.coverage.run]
+source = ["linkhash.provo"]
+
+[tool.coverage.report]
+# The floor: a little under what the tests cover (2026-12-16). Raise it as coverage grows; never lower it to pass.
+fail_under = 90
+skip_covered = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# tests/support: stand-ins, fakes and shared helpers; ../linkhash/tests: the core's stand-ins of the hosted services
+# (service_stand_ins), which the payments engine and vault here extend
+pythonpath = ["tests", "../linkhash/tests"]
+addopts = "--import-mode=importlib"  # test files in different folders may share a name
+# Warnings fail the tests: a socket, file or client left open (a ResourceWarning, raised when the garbage collector
+# closes it, arrives as PytestUnraisableExceptionWarning), and any warning raised from the library's own code.
+filterwarnings = [
+    "error::ResourceWarning",
+    "error::pytest.PytestUnraisableExceptionWarning",
+    "error::Warning:linkhash",
+    # Known, in SDKs the tests install, not ours to fix: web3 (an SDK's dependency) imports websockets.legacy, and
+    # stripe-python's HTTPXClient posts a form with httpx's data= for raw bytes.
+    "ignore:websockets.legacy is deprecated:DeprecationWarning:websockets.legacy",
+    "ignore:Use 'content=<...>' to upload raw bytes/text content.:DeprecationWarning:httpx",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-cov>=7.0.0",
+]
+# Opt-in: the x402 tests run against this exact SDK version (offline, with a stub
+# seller). Run with: uv run --group x402 pytest
+x402 = [
+    "x402[httpx,requests,evm,svm,tvm,extensions]==2.28.0",
+]
+# Opt-in, like x402: the other rails' adapters run against these exact SDKs
+# (offline, with stubs). Run with: uv run --group rails pytest
+rails = [
+    "pympp[tempo]==0.22.0",
+    "stripe==17.0.0",
+    "lithic==0.135.0",
+    "httpx>=0.28",
+    "mcp==2.3.0",
+    "ucp-sdk==0.5.0",
+]
+ap2 = [
+    "ap2",
+]
+
+[tool.uv]
+# AP2's SDK (installed from GitHub; not on PyPI) pins exact versions: pytest==9.0.2
+# as a runtime dependency (a packaging slip), and pydantic 2.12.5 and cryptography
+# 46.0.5, which have no builds for Python 3.15. Ours, newer, win; tests/unit/mandates/test_ap2.py
+# checks AP2's signing and constraint checks on them.
+# Known vulnerabilities (pip-audit, 2026-12-16): AP2 pins jwcrypto 1.5.6 (PYSEC-2026-70, fixed in 1.5.7), and
+# pympp pins yarl 1.24.5, which keeps aiohttp (through web3) at 3.14.3 (13 advisories, fixed in 3.14.4, which needs
+# yarl 1.25.1). Ours win here; a user installing the extras gets the SDKs' own pins until they release.
+override-dependencies = [
+    "pytest>=9.2.0",
+    "pydantic>=2.12.5",
+    "cryptography>=46.0.5",
+    "jwcrypto>=1.5.7",
+    "yarl>=1.25.1",
+]
+
+[tool.uv.sources]
+# in this repository, the core beside it; a built wheel depends on linkhash from the index
+linkhash = { path = "../linkhash", editable = true }
+ap2 = { git = "https://github.com/google-agentic-commerce/AP2", rev = "e1ea56db72a6385bce3e5c1112b3a56ce60acb43" }
+
+[tool.pyright]
+# uvx pyright, once uv sync --group x402 --group rails --group ap2 has installed the SDKs (their types come from
+# .venv), against the oldest Python the package supports: the library and its tests
+include = ["src", "tests"]
+extraPaths = ["src", "../linkhash/tests"]  # and the core's stand-ins of the hosted services, which the tests extend
+venvPath = "."
+venv = ".venv"
+pythonVersion = "3.12"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.format]
+# Markdown is left as written: the examples in it are compared, character for character, by tests
+exclude = ["*.md"]
+
+[tool.ruff.lint]
+# pycodestyle, pyflakes, import order, bugbear, pyupgrade, simplify, and unused noqa comments
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF100", "ANN", "S", "C90"]
+# C90: a function's complexity (its branches) at most 15, with no exceptions: one over it fails the check.
+# ANN: the library itself (src) has a type hint on every parameter and return; Any is allowed where a value is anything
+# S: security (Bandit's checks). S101 off: an assert here only states what the type checker can't see (a value
+# that isn't None by then), never checks input. Tests and dev scripts aren't held to S.
+ignore = ["ANN401", "S101"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ANN", "S", "C90"]
+"scripts/**" = ["ANN", "S"]
+# pytest fixtures imported from support.live_chains are used by name as test arguments
+"tests/integration/live/test_x402_public.py" = ["F811"]
