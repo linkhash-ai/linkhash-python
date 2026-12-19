@@ -1,5 +1,5 @@
 # Proposes updates, and fixes for known vulnerabilities, for the locked dependencies of each package and of the
-# quickstart, the testnet scripts' npm packages, and CI's actions.
+# quickstart, and for CI's actions. The testnet scripts' npm packages get fixes for known vulnerabilities only.
 version: 2
 updates:
   - package-ecosystem: uv
@@ -13,6 +13,8 @@ updates:
     directories: ["/packages/linkhash-provo/scripts/mezo-testnet", "/packages/linkhash-provo/scripts/ton-testnet"]
     schedule:
       interval: weekly
+    # Security updates only: the scripts pin their versions, and a newer one is checked only by a live testnet run
+    open-pull-requests-limit: 0
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
