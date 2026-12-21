@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [develop]  # main only ever moves to a commit checked here (docs/contributing.md, Releasing)
   pull_request:
   workflow_call:  # the Release workflow runs every check here first
 
@@ -14,7 +14,7 @@ defaults:
   run:
     shell: bash
 
-# A pull request's newer push replaces its older run; a run on main, or under a release, always finishes
+# A pull request's newer push replaces its older run; a run on develop, or under a release, always finishes
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

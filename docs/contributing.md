@@ -140,22 +140,27 @@ The TON and Mezo tests run the SDK's own facilitator locally, for tests only, be
 
 The three distributions are released together, at one version, by a tag on a commit of `main`.
 
+- **`develop`** is the default branch. Every change is merged there by a pull request, Dependabot's included.
+- **`main`** holds released code only. It has no commits of its own: a release moves it forward to a commit of `develop`. Nothing is merged or squashed into it, so the two never drift apart.
+
 ### Before the first release
 
 Set these up once, in the repository's settings on GitHub and on PyPI:
 
-1. **A tag ruleset for `v*` tags.** Under Settings, Rules, Rulesets, add a tag ruleset that targets `v*`. Restrict creation, update and deletion to the maintainers, so nobody else can push a release tag.
-2. **The `pypi` environment.** Under Settings, Environments, add an environment named `pypi`:
+1. **Rulesets for the two branches.** `develop`, the default branch, takes pull requests only, squashed, with an approval and every check of CI passed. `main` can't be deleted or force-pushed, takes only a commit that passed every check of CI, and is moved by the maintainers only.
+2. **A tag ruleset for `v*` tags.** Under Settings, Rules, Rulesets, add a tag ruleset that targets `v*`. Restrict creation, update and deletion to the maintainers, so nobody else can push a release tag.
+3. **The `pypi` environment.** Under Settings, Environments, add an environment named `pypi`:
    - under Deployment branches and tags, allow only tags matching `v*`, so only a release tag can publish;
    - under Required reviewers, add at least one maintainer, who approves each upload.
-3. **A trusted publisher on PyPI for each distribution.** For `linkhash`, `linkhash-provo` and `linkhash-provo-sdk-check`, add a publisher that names this repository, the workflow file `release.yml` and the environment `pypi`. A project not yet on PyPI gets a pending publisher, set up the same way. No PyPI token is kept anywhere. Remove any publisher that names another workflow file (an earlier `publish.yml`): PyPI trusts each one it lists.
+4. **A trusted publisher on PyPI for each distribution.** For `linkhash`, `linkhash-provo` and `linkhash-provo-sdk-check`, add a publisher that names this repository, the workflow file `release.yml` and the environment `pypi`. A project not yet on PyPI gets a pending publisher, set up the same way. No PyPI token is kept anywhere. Remove any publisher that names another workflow file (an earlier `publish.yml`): PyPI trusts each one it lists.
 
 ### Each release
 
 1. Set the version in each `packages/*/pyproject.toml`, and the pins on each other. `linkhash-provo` pins `linkhash==<version>`, and `linkhash-provo-sdk-check` pins `linkhash-provo==<version>`.
 2. In `CHANGELOG.md`, turn `## [<version>] - Unreleased` into the release's date, `## [<version>] - YYYY-MM-DD`. Keep the link line for it at the bottom.
-3. Run `python scripts/release_version.py v<version>`. It says whether the versions, the pins and the changelog agree. Merge the change to `main`.
-4. Tag that commit of `main` `v<version>` and push the tag. The Release workflow (`.github/workflows/release.yml`) then:
+3. Run `python scripts/release_version.py v<version>`. It says whether the versions, the pins and the changelog agree. Merge the change to `develop`, and wait for CI to pass on it there.
+4. Move `main` forward to that commit: `git push origin <commit>:main`. GitHub refuses it if a check hasn't passed, or if `main` would lose a commit.
+5. Tag the commit `v<version>` and push the tag. The Release workflow (`.github/workflows/release.yml`) then:
    1. checks that the tag's commit is on `main`, and that the tag, the versions, the pins and the changelog agree, in seconds;
    2. runs every check of CI;
    3. builds the distributions and checks them with twine;
