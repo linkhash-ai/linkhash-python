@@ -1,15 +1,16 @@
-# Proposes updates, and fixes for known vulnerabilities, for the locked dependencies of each package and of the
-# quickstart, and for CI's actions. The testnet scripts' npm packages get fixes for known vulnerabilities only.
-# Each ecosystem's updates come as one pull request, and its fixes as another, so CI runs once for each.
+# Proposes fixes for known vulnerabilities in the locked dependencies of each package, the quickstart and the testnet
+# scripts, and in CI's actions; and routine updates for CI's actions alone. Each ecosystem's fixes come as one pull
+# request, and the actions' updates as another, so CI runs once for each.
 version: 2
 updates:
   - package-ecosystem: uv
     directories: ["/packages/linkhash", "/packages/linkhash-provo", "/packages/linkhash-provo-sdk-check", "/examples/quickstart"]
     schedule:
       interval: weekly
+    # Security updates only: each payment SDK is pinned to the version Provo is tested with (docs/reference.md, Pinned
+    # SDK versions), and moved on purpose, once linkhash-provo-sdk-check passes with the newer one
+    open-pull-requests-limit: 0
     groups:
-      dependencies:
-        patterns: ["*"]
       security-fixes:
         applies-to: security-updates
         patterns: ["*"]
