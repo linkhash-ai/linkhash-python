@@ -4,7 +4,7 @@
 
 - **Found a problem, or want something?** Open an [issue](https://github.com/linkhash-ai/linkhash-python/issues). Give the package and version, what you ran, and what happened.
 - **A security problem** is reported privately. See [SECURITY.md](SECURITY.md).
-- **Sending a change?** Open a pull request against `main`. A change comes with tests that fail without it.
+- **Sending a change?** Open a pull request against `develop`, the default branch. `main` holds released code only. A change comes with tests that fail without it.
 - **Adding a payment rail, or a card issuer?** Open an issue first. [docs/adding-a-rail.md](docs/adding-a-rail.md) lists what a rail is made of, the tests it is merged with, and the documents that change with it.
 
 By contributing, you agree that your contribution is licensed under the repository's [MIT license](LICENSE).
