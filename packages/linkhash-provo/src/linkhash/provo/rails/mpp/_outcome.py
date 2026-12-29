@@ -6,8 +6,8 @@ from typing import TYPE_CHECKING
 
 from linkhash.core.times import parse_rfc3339
 
-from ..._adapters.block._refusing import unknown
-from ...spec.models import Money
+from ..._internal.block._refusing import unknown
+from ...spec.models import Money, holdable
 from ...spec.outcome import ErrorCode, FinalityClass, Outcome, PendingReason, Stage, Status
 
 if TYPE_CHECKING:
@@ -128,6 +128,8 @@ def paid(reference: str, method: str | None, amount: dict) -> Outcome:
 
     Reversible for a card method (Stripe's), irreversible otherwise (Tempo, USDC)."""
     final = FinalityClass.REVERSIBLE_WINDOW if method == "stripe" else FinalityClass.IRREVERSIBLE
+    if holdable(amount) is None:
+        return unknown(ErrorCode.RAIL_UNAVAILABLE, Stage.SETTLE, "paid, but the price can't be read", reference)
     return Outcome.settled(reference, Money(**amount), finality_class=final)
 
 

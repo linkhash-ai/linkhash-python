@@ -92,7 +92,7 @@ def test_an_answer_that_isn_t_the_vault_s_countersignature_pays_nothing(limits, 
     keys = vault(policy=limits, countersign_url=stand_in.url, send=rewritten(stand_in.url, lambda c: {"type": "x"}))
     p = own_key_pays(limits, seller, "k-1", keys)
     assert p.receipt is not None and p.receipt.status != "settled"
-    assert "isn't its countersignature" in p.receipt.to_dict()["outcome"]["error"]["message"]
+    assert "isn't its countersignature" in p.receipt.to_dict()["outcome"]["error"]["message"] and seller.paid == 0
 
 
 def test_a_policy_the_engine_won_t_give_the_proof_of_pays_nothing_even_while_paying_when_unreachable(
@@ -106,6 +106,7 @@ def test_a_policy_the_engine_won_t_give_the_proof_of_pays_nothing_even_while_pay
     assert p.receipt is not None and p.receipt.status != "settled"
     assert "no proof that the policy was published" in p.receipt.to_dict()["outcome"]["error"]["message"]
     assert not stand_in.proofs and not stand_in.checked  # nothing was given the vault to check it by
+    assert seller.paid == 0
 
 
 def allowed(limits) -> tuple[str, dict, dict, dict]:
@@ -212,3 +213,27 @@ def test_a_vault_that_answers_no_signature_it_can_be_paid_with_pays_nothing_and_
     p = provo.pay(seller.url, rails=rails, idempotency_key="k-1", prev_hash=None)
     assert p.receipt is not None and p.receipt.status != "settled"
     assert "(PolicyServiceError)" in p.receipt.to_dict()["outcome"]["error"]["message"]  # the vault's answer refused
+    assert seller.paid == 0
+
+
+@pytest.mark.parametrize("attached", [True, False], ids=["vault= given", "vault= left out"])
+def test_a_vault_that_signs_without_countersigning_pays_nothing(limits, stand_in, seller, attached):
+    """No approved countersignature, no payment (the service protocol). Catches a vault's signature used without it,
+    which nothing after it would notice when setup() isn't given vault=."""
+    real = http_sender(stand_in.url, 5.0)
+
+    def uncountersigned(method, path, body, headers):
+        status, answer = real(method, path, body, headers)
+        if path == "/v1/authorize" and isinstance(answer, dict):
+            answer = {k: v for k, v in answer.items() if k != "countersignature"}
+        return status, answer
+
+    keys = vault(url=stand_in.url, policy=limits, instrument="research-wallet", send=uncountersigned)
+    config = {
+        "agent": {"name": "a", "receipt_signing_key": "keys/agent.seed"},
+        "x402": {"networks": [{"network": NET}]},
+    }
+    checks = keys if attached else None
+    rails = provo.setup(config, x402_signers=keys.x402_signers([NET]), policy=limits, vault=checks)
+    p = provo.pay(seller.url, rails=rails, idempotency_key="k-1", prev_hash=None)
+    assert seller.paid == 0 and p.receipt is not None and p.receipt.status == "failed"

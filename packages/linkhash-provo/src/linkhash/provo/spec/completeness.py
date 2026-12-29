@@ -1,8 +1,12 @@
-"""Check that every key the receipt spec gives a receipt's objects is present, even when null.
+"""Check that every key the receipt spec gives a receipt's objects is present, even when null, and that each amount is
+written as the spec says.
 
 A key the spec doesn't name is allowed, and nothing that checks a receipt reads it. The verdict's shape is checked
 with its decisions, in `verdicts`. See sections 3 and 3.1 of the receipt spec (specs/provo-receipt-format.md).
 """
+
+from . import _principal as principals
+from .models import Money
 
 __all__ = [
     "AMOUNTS",
@@ -39,6 +43,13 @@ def problem(r: dict) -> str | None:
         found = _missing(value, keys, name)
         if found:
             return found
+    number = r["attempt"]["attemptNo"]
+    if type(number) is not int or number < 1:
+        return "malformed receipt: attempt.attemptNo is which try of the payment this is, from 1 (PRF §3.1)"
+    try:
+        principals.check(r.get("principal"))
+    except ValueError as e:
+        return f"malformed receipt: {e} (PRF §3.1)"
     if not isinstance(r["intent"]["to"], dict):
         return "malformed receipt: intent.to must be an object (PRF §3)"
     for outer, key in AMOUNTS:
@@ -52,6 +63,10 @@ def problem(r: dict) -> str | None:
         found = _missing(amount, MONEY, where)
         if found:
             return found
+        try:
+            Money(**{k: amount[k] for k in MONEY})
+        except (TypeError, ValueError) as e:
+            return f"malformed receipt: {where}: {e} (PRF §3.1)"
     return None
 
 

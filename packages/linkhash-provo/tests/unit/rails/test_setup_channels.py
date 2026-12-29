@@ -5,6 +5,7 @@ MCP endpoint (apay(..., transport="mcp"), its session made for the call). Offlin
 MCP business."""
 
 import asyncio
+import json
 import threading
 
 import pytest
@@ -17,6 +18,7 @@ from mcp import Client
 from support.guide_stand_ins import RailsStub, ucp_mcp_server
 from support.mpp_session import CHAIN, PATH_USD, SessionSeller, TempoNode
 from support.mpp_session import KEY as TEMPO_KEY
+from support.sdks import needs
 from support.values import present
 from support.x402_batch import KEY as EVM_KEY
 from support.x402_batch import NET, BatchNode, BatchSeller
@@ -123,6 +125,7 @@ def test_payments_at_once_through_one_channel_sign_one_running_total(monkeypatch
         threads = [threading.Thread(target=pay, args=(i,)) for i in range(3)]
         [t.start() for t in threads]
         [t.join() for t in threads]
+        made.sort(key=lambda r: "acceptedCumulative" not in r["railDetail"])  # the one the SDK counted was saved first
         for r in made:  # linked as each is saved, onto the newest
             body = {k: v for k, v in r.items() if k not in ("receiptHash", "signature", "prevReceiptHash")}
             chain.append(seal(body, chain[-1]["receiptHash"], SIGNER))
@@ -302,3 +305,103 @@ def test_a_ucp_checkout_over_mcp_from_the_config():
 def room() -> dict:
     instrument = {"id": "card-1", "handler_id": "stripe_payments", "type": "card", "selected": True}
     return {"line_items": [{"item": {"id": "fares"}, "quantity": 1}], "payment": {"instruments": [instrument]}}
+
+
+def test_an_mpp_session_s_deposit_is_the_config_s_when_the_seller_suggests_more(monkeypatch):
+    """session.max_deposit is the most a session locks up: 0.02 is escrowed where the seller suggests 0.05, by
+    rails.session() and by a named channel. Catches the config's limit dropped for another, or the seller's own."""
+    monkeypatch.setenv("TEMPO_PAYER", TEMPO_KEY)
+    node = TempoNode()
+    seller = SessionSeller(node)  # a suggested deposit of 0.05
+    try:
+        rails = provo.setup(
+            tempo_config(rpc_url=node.url, session={"max_deposit": "0.02"}), policy=NO_POLICY, signer=SIGNER
+        )
+
+        async def go():
+            async with rails.session() as m:
+                return await provo.apay(seller.url, rails=[m], idempotency_key="route-0", prev_hash=None)
+
+        own = asyncio.run(go())
+        named = provo.pay(seller.url, rails=rails, channel="new", idempotency_key="route-1", prev_hash=None)
+        for p in (own, named):
+            assert summary(p.receipts, "sessionAction") == [("escrowed", "open", "0.02"), ("pending", "open", "0.01")]
+        assert [c["deposit"] for c in seller.channels.values()] == [20000, 20000]
+    finally:
+        seller.close()
+        node.close()
+
+
+@pytest.mark.parametrize("channel", [None, "new"], ids=["implicit", "named"])
+def test_an_x402_channel_s_deposit_is_the_config_s_multiple(monkeypatch, channel):
+    """batch_settlement.deposit_multiplier: 3 requests' worth is escrowed, not the SDK's default of 5. Catches a
+    setting dropped, so more is locked up than the config says."""
+    monkeypatch.setenv("EVM_PAYER", EVM_KEY)
+    node = BatchNode()
+    seller = BatchSeller(node)  # 0.01 USDC a request
+    try:
+        rails = provo.setup(batch_config(deposit_multiplier=3), policy=NO_POLICY, signer=SIGNER)
+        named = {"channel": channel} if channel else {}
+        p = provo.pay(seller.url, rails=rails, idempotency_key="k", prev_hash=None, **named)
+        assert summary(p.receipts, "channelAction") == [("escrowed", "deposit", "0.03"), ("pending", "voucher", "0.01")]
+        assert [c["balance"] for c in seller.channels.values()] == [30000]
+    finally:
+        seller.close()
+        node.close()
+
+
+def over_mcp(*, settings=None, credential=lambda checkout: {"type": "token", "token": "t"}, **given):
+    """One 10 USD checkout over MCP, through rails set up with these UCP settings and what's given to setup()."""
+    section = {"platform_profile_url": PROFILE, "transports": ["rest", "mcp"], **(settings or {})}
+    rails = provo.setup(
+        {"agent": {"name": "trip-agent"}, "ucp": section},
+        policy=NO_POLICY,
+        signer=SIGNER,
+        mcp_client=lambda url: Client(ucp_mcp_server(total=1000)),
+        **given,
+    )
+    options = provo.ucp(cart=room(), transport="mcp", credential=credential)
+    return provo.pay("https://shop.example/mcp", rails=rails, idempotency_key="m", prev_hash=None, options=options)
+
+
+@needs("ucp_sdk")
+def test_ucp_s_cap_from_the_config_holds_over_mcp():
+    """Catches ucp.max_amount_per_payment kept for REST and dropped over MCP: 10 USD paid under a cap of 5."""
+    asked: list = []
+
+    def credential(checkout):
+        asked.append(checkout["id"])
+        return {"type": "token", "token": "t"}
+
+    with pytest.raises(PolicyBlocked, match="over UCP's max_amount_per_payment: 10 USD, more than its 5") as refused:
+        over_mcp(settings={"max_amount_per_payment": {"USD": "5"}}, credential=credential)
+    assert d(present(refused.value.payment).receipt)["outcome"]["status"] == "policy_blocked" and asked == []
+    paid = over_mcp(settings={"max_amount_per_payment": {"USD": "10"}})
+    assert d(paid.receipt)["outcome"]["status"] == "settled"
+
+
+@needs("ucp_sdk", "ap2")
+def test_with_the_business_s_keys_an_unsigned_checkout_over_mcp_isn_t_paid(tmp_path):
+    """The business's keys, from the config or your function, check its checkouts over MCP as over REST. Catches them
+    dropped over MCP, so that a checkout no business signed is paid."""
+    from support.checkout_shop import BusinessKey
+
+    jwk = BusinessKey().jwk()
+    (tmp_path / "shop-keys.json").write_text(json.dumps({"keys": [jwk]}))
+    ways: list[dict] = [
+        {"settings": {"business_public_keys": str(tmp_path / "shop-keys.json")}},
+        {"business_public_keys": lambda url: [jwk]},
+    ]
+    for way in ways:
+        p = over_mcp(**way)
+        assert isinstance(p.error, ucp.MerchantAuthorizationInvalid), p.error
+        assert d(p.receipt)["outcome"]["status"] == "failed"
+
+
+@needs("ucp_sdk")
+def test_a_handler_s_finality_from_the_config_is_the_receipt_s_over_mcp():
+    """Catches ucp.finality_by_handler dropped over MCP: a payment that can't be reversed recorded as reversible."""
+    p = over_mcp(settings={"finality_by_handler": {"stripe_payments": "irreversible"}})
+    assert d(p.receipt)["outcome"]["finalityClass"] == "irreversible"
+    p = over_mcp()
+    assert d(p.receipt)["outcome"]["finalityClass"] == "reversible_window"

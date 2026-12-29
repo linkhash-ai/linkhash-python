@@ -16,8 +16,9 @@ Needs $PROVO_TESTNET_WALLETS: your wallet file, with evm_payer, evm_seller,
 mezo_facilitator (test BTC for gas, from https://faucet.test.mezo.org) and
 mezo_test_token.address (written by setup.js). Run:
     PROVO_LIVE_TESTNET=1 uv run --group x402 pytest tests/integration/live/test_x402_mezo.py -v -s
-One payment, and one lost reply resolved from the chain (Permit2's nonce bitmap,
-the token's Transfer event, and the nonce in the transaction's call data).
+One payment, one lost reply resolved from the chain (Permit2's nonce bitmap,
+the token's Transfer event, and the nonce in the transaction's call data), and
+one lost `upto` reply, whose Transfer event alone says how much was charged.
 """
 
 import json
@@ -46,6 +47,8 @@ from x402.http.utils import (
 )
 from x402.mechanisms.evm.exact import register_exact_evm_client, register_exact_evm_facilitator
 from x402.mechanisms.evm.signers import EthAccountSignerWithRPC, FacilitatorWeb3Signer
+from x402.mechanisms.evm.upto import UptoEvmClientScheme
+from x402.mechanisms.evm.upto.facilitator import UptoEvmScheme as UptoEvmFacilitatorScheme
 from x402.schemas import PaymentRequired, PaymentRequirements, ResourceInfo
 
 # Your testnet wallet file (keys: keep it out of any repo), from new_testnet_wallets.py.
@@ -87,7 +90,8 @@ def seller():
     """A local seller that verifies and settles through the SDK's facilitator."""
     signer = FacilitatorWeb3Signer(private_key=W["mezo_facilitator"]["key"], rpc_url=RPC)
     facilitator = register_exact_evm_facilitator(x402FacilitatorSync(), signer, networks=NET)
-    req = PaymentRequirements(
+    facilitator.register([NET], UptoEvmFacilitatorScheme(signer))
+    exact = PaymentRequirements(
         scheme="exact",
         network=NET,
         asset=ASSET,
@@ -96,13 +100,18 @@ def seller():
         max_timeout_seconds=300,
         extra={"name": TOKEN["name"], "version": TOKEN["version"], "assetTransferMethod": "permit2"},
     )
-    seen = {"verify": None, "settle": None, "drop_reply": False}
+    upto = exact.model_copy(
+        update={"scheme": "upto", "extra": {**(exact.extra or {}), "facilitatorAddress": signer.address}}
+    )
+    # charged: an upto payment's, which settles this much of the most the payer signed for
+    seen = {"verify": None, "settle": None, "drop_reply": False, "charged": None}
 
     class Seller(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
             pass
 
         def do_GET(self):
+            req = exact if seen["charged"] is None else upto
             sig = self.headers.get("PAYMENT-SIGNATURE")
             if not sig:
                 self.send_response(402)
@@ -124,6 +133,8 @@ def seller():
                 self.send_response(402)
                 self.end_headers()
                 return
+            if seen["charged"] is not None:
+                req = req.model_copy(update={"amount": str(seen["charged"])})
             seen["settle"] = s = facilitator.settle(payload, req)
             if seen["drop_reply"]:  # settled, but the reply is lost
                 self.send_response(502)
@@ -140,11 +151,22 @@ def seller():
     stop(srv)
 
 
-def _wait_for_balances(payer, to, before):
+def _resolved(p):
+    """The lost reply's receipt, resolved from the chain (a fresh transaction takes a few seconds to show)."""
+    for _ in range(20):
+        found = resolve(p.receipt, prev_hash=CHAIN[-1]["receiptHash"], signer=KEY, config=X402Config(rpc={NET: RPC}))
+        if found is not None:
+            CHAIN.append(found.to_dict())
+            return CHAIN[-1]
+        time.sleep(3)
+    raise AssertionError("the chain never told")
+
+
+def _wait_for_balances(payer, to, before, moved=AMOUNT):
     after = before
     for _ in range(30):
         after = balance(payer), balance(to)
-        if after[1] - before[1] == AMOUNT:
+        if after[1] - before[1] == moved:
             return after
         time.sleep(2)
     return after
@@ -171,16 +193,46 @@ def _pay(session, url, key):
     return p
 
 
-def _session():
+def _session(upto=False):
     """The SDK's EVM client, attached. The test token isn't in the SDK's tables: declared
     to its spend controls (kept on) and to Provo (decimals). The RPC signer is
     needed for Permit2's gasless approval."""
     c = x402ClientSync()
-    register_exact_evm_client(c, EthAccountSignerWithRPC(Account.from_key(W["evm_payer"]["key"]), RPC))
+    payer = EthAccountSignerWithRPC(Account.from_key(W["evm_payer"]["key"]), RPC)
+    register_exact_evm_client(c, payer)
+    if upto:
+        c.register(NET, UptoEvmClientScheme(payer))
     c.set_spend_controls(
         {"allowed_assets": [{"network": NET, "asset": ASSET, "max_amount_per_payment": str(20 * 10**DECIMALS)}]}
     )
     return attach(KEY, c, policy=NO_POLICY, assets={ASSET: (SYMBOL, DECIMALS)})
+
+
+def test_live_mezo_lost_upto_reply_reads_what_moved(seller, capsys):
+    """upto: the payer signs for at most 12.5 PTUSD and a unit, and the seller charges 5. With the reply lost, only the
+    chain's Transfer event says how much moved. First: what's left of the payer's allowance to Permit2 is replaced, and
+    used up, by the payments after it."""
+    url, seen = seller
+    payer, to, charged = W["evm_payer"]["address"], W["evm_seller"]["address"], 5 * 10**DECIMALS
+    before = balance(payer), balance(to)
+    seen.update(drop_reply=True, charged=charged)
+    try:
+        p = _pay(_session(upto=True), url, "mezo-upto-" + os.urandom(3).hex())
+    finally:
+        seen.update(drop_reply=False, charged=None)
+    assert p.receipt is not None and seen["settle"].success, seen["settle"]
+    lost = p.receipt.to_dict()
+    assert lost["outcome"]["status"] == "settlement_unknown" and lost["railDetail"]["scheme"] == "upto"
+    d = _resolved(p)
+    assert d["outcome"]["status"] == "settled" and d["railReference"] == seen["settle"].transaction
+    assert d["intent"]["maxMoney"]["amount"] == AMOUNT_STR
+    assert d["amountSettled"] == {"amount": "5", "currency": SYMBOL} and d["anomalies"] is None
+    after = _wait_for_balances(payer, to, before, charged)
+    assert (before[0] - after[0], after[1] - before[1]) == (charged, charged)
+    with capsys.disabled():
+        print(
+            f"\n  Mezo lost upto reply: settled 5 of {AMOUNT_STR} {SYMBOL}\n    {EXPLORER}{seen['settle'].transaction}"
+        )
 
 
 def test_live_mezo_18_decimal_payment(seller, capsys):
@@ -212,18 +264,10 @@ def test_live_mezo_lost_reply_is_resolved_from_the_chain(seller, capsys):
         seen["drop_reply"] = False
     assert p.receipt is not None
     assert seen["settle"].success and p.receipt.status == "settlement_unknown"
-    resolved = None
-    for _ in range(20):
-        resolved = resolve(p.receipt, prev_hash=CHAIN[-1]["receiptHash"], signer=KEY, config=X402Config(rpc={NET: RPC}))
-        if resolved is not None:
-            break
-        time.sleep(3)
-    assert resolved is not None
-    d = resolved.to_dict()
-    CHAIN.append(d)
+    d = _resolved(p)
     assert d["outcome"]["status"] == "settled" and d["railReference"] == seen["settle"].transaction
     assert d["amountSettled"] == {"amount": AMOUNT_STR, "currency": SYMBOL}
     report = verify(CHAIN, [KEY.public_key()], checks=[X402Checks()])
-    assert report.ok and report.chains == 1 and report.count == 3, report
+    assert report.ok and report.chains == 1 and report.count == len(CHAIN) == 5, report
     with capsys.disabled():
-        print(f"\n  Mezo lost reply: {d['receiptId']} resolves {p.receipt.receipt_id}; chain of 3 verifies")
+        print(f"\n  Mezo lost reply: {d['receiptId']} resolves {p.receipt.receipt_id}; chain of 5 verifies")

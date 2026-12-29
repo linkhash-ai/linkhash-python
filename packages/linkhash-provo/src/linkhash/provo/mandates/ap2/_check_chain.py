@@ -31,8 +31,9 @@ SIGNED_LIMITS = (
     "AllowedPayees",
     "AllowedPaymentInstruments",
     "AllowedPisps",
-    "PaymentReference",
 )
+# Checked when a payment is decided, never from the receipts: it names the open checkout mandate, which none carries.
+UNCHECKED_LIMITS = ("PaymentReference",)
 
 
 COUNTED = ("settled", "settlement_unknown", "pending")  # what moved money, or may have
@@ -51,7 +52,8 @@ class MandateReport:
         left: What the Budget still allows, or None without a Budget.
         uses: How many payments counted.
         violations: (receiptId, reason) pairs, in the order the receipts were made.
-        checked: Which of the mandate's limits were checked.
+        checked: Which of the mandate's limits were checked. `PaymentReference` never is: no receipt carries the open
+            checkout mandate it names.
         flags: (receiptId, reason) pairs the receipts alone can't settle: spend over the Budget, which money that came
             back outside Provo may explain. Pass `credits=` to settle them.
         unchecked: The receipts whose own mandate checks weren't run, since they carry no presentation and none was
@@ -83,8 +85,8 @@ def check_chain(
     Each receipt made under a mandate carries it in `intent.mandate`, or keeps it beside the receipt. Verify the
     receipts first with `provo.verify()`. For each mandate this checks that a trusted issuer signed it and that it
     hashes to the receipts' `mandateRef`; then, from what each receipt says was charged, the most per payment, the
-    total, how many and when; then, from each receipt's closed mandate, whom it paid, with what, and which checkout.
-    A payment in another currency than the mandate's is a violation.
+    total, how many and when; then, from each receipt's closed mandate, whom it paid and with what.
+    The checkout isn't compared. A payment in another currency than the mandate's is a violation.
 
     Args:
         receipts: The receipts, as `Receipt`s, dicts or JSON text.

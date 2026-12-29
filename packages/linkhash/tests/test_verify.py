@@ -307,6 +307,28 @@ def test_a_type_s_chain_check_that_raises_is_the_chain_s_problem():
     assert report.error is not None and report.error.startswith("a check couldn't read this chain (TypeError: ")
 
 
+class _NeedsAPackage:
+    """A caller's check that needs a package which isn't installed, on each chain or across them."""
+
+    def __init__(self, across: bool) -> None:
+        self.across = across
+
+    def check_chain(self, chain):
+        if not self.across:
+            raise ImportError("pip install the-package")
+        return None
+
+    def check_chains(self, chains):
+        raise ImportError("pip install the-package")
+
+
+@pytest.mark.parametrize("across", [False, True], ids=["each-chain", "across-chains"])
+def test_a_check_whose_package_is_missing_raises_and_says_nothing_of_the_records(across):
+    """Catches good records reported as broken because a check couldn't run."""
+    with pytest.raises(ImportError, match="^pip install the-package$"):
+        verify(_chain(2), KEYS, types=[NOTES], checks=[_NeedsAPackage(across)])
+
+
 class _CallerCareless:
     """A caller's check that assumes what it reads, on each chain or across them: what it raises has a control
     character in it, as a hostile record's value can."""

@@ -11,7 +11,7 @@ import json
 import urllib.request
 from typing import Any
 
-from ..._adapters._jsonrpc import read_reply
+from ..._internal._jsonrpc import read_reply, refusals_closed
 
 TIMEOUT = 10
 
@@ -35,7 +35,7 @@ def _call(rpc: str, method: str, params: list) -> Any:
         raise ValueError(f"not an http(s) RPC URL: {rpc}")
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
     request = urllib.request.Request(rpc, data=body, headers={"Content-Type": "application/json"})  # noqa: S310 (http(s) only, checked above)
-    with urllib.request.urlopen(request, timeout=TIMEOUT) as reply:  # noqa: S310 (http(s), checked above)
+    with refusals_closed(), urllib.request.urlopen(request, timeout=TIMEOUT) as reply:  # noqa: S310 (http(s), checked above)
         answer = json.loads(read_reply(reply))
     if "error" in answer:
         raise ValueError(str(answer["error"]))

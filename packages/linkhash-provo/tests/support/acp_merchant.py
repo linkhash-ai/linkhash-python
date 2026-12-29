@@ -7,18 +7,20 @@ BASE = "https://shop.example/acp"
 
 
 class Merchant:
-    """mode: ok | auth | declined | error | lost | inflight | bad"""
+    """mode: ok | auth | declined | error | processing | lost | inflight | bad"""
 
     def __init__(self):
         self.mode, self.completes, self.seen_keys, self.state = "ok", 0, [], "ready_for_payment"
         self.total: int | str = 89900  # its sessions' total, in minor units (anything else: a total it can't give)
+        self.uncanceled: dict | None = None  # what it answers a cancel with, when it doesn't cancel
+        self.currency = "usd"  # what its sessions are priced in
         self.handlers: list[str] | None = None  # the payment handlers its sessions name (capabilities.payment.handlers)
 
     def session(self, status=None, order=False, messages=()):
         s = {
             "id": "cs_1",
             "status": status or self.state,
-            "currency": "usd",
+            "currency": self.currency,
             "totals": [
                 {"type": "subtotal", "display_text": "Subtotal", "amount": self.total},
                 {"type": "total", "display_text": "Total", "amount": self.total},
@@ -48,6 +50,8 @@ class Merchant:
             if self.mode == "error":
                 self.state = "complete_in_progress"
                 return httpx.Response(500, json={"type": "processing_error", "code": "x", "message": "boom"})
+            if self.mode == "processing":  # its payment processing failed, which it answers with a 4xx
+                return httpx.Response(400, json={"type": "processing_error", "code": "x", "message": "boom"})
             if self.mode == "inflight":
                 return httpx.Response(
                     409,
@@ -74,6 +78,8 @@ class Merchant:
             self.state = "completed"
             return httpx.Response(200, json=self.session("completed", order=True))
         if path.endswith("/cancel"):
+            if self.uncanceled is not None:  # it answers, with the session as it still is
+                return httpx.Response(200, json=self.uncanceled)
             return httpx.Response(200, json=self.session("canceled"))
         if request.method == "GET":  # the session, as it is now
             return httpx.Response(200, json=self.session(order=self.state == "completed"))

@@ -12,7 +12,7 @@ The packages on PyPI carry only what installs and builds. Neither the wheel nor 
 
 ## Tests
 
-`scripts/check.sh` runs everything CI checks, from the repository's root, with the same tools at the same versions:
+`scripts/check.sh` runs CI's checks on one system and one Python, from the repository's root, with the same tools at the same versions:
 
 - lint and format
 - the workflows
@@ -27,7 +27,7 @@ scripts/check.sh            # everything: about four minutes on a recent laptop
 scripts/check.sh --fast     # lint, format, the workflows, secrets and types; no vulnerability scan, tests or quickstart: under a minute
 ```
 
-Each package is tested from its own folder, with its own locked dependencies. The repository's own tests run from the root. They check the shared namespace, the release check and the tools' pins.
+Each package is tested from its own folder, with its own locked dependencies. The repository's own tests run from the root. They check the shared namespace, that no package reaches into another's private modules, the docstrings, that CI runs every partial install, the release scripts and the tools' pins.
 
 ```bash
 (cd packages/linkhash && uv run --locked pytest -q)                   # the core
@@ -78,12 +78,9 @@ The examples in this guide are tested too, in `tests/integration/guide/`. Each o
 
 Each rail's stand-ins load only that rail's SDK. So `scripts/test_installs.py` proves each rail's page on that rail's install alone.
 
-The guide's pages are also checked against each other, in `tests/project/`:
+Every example is run by some test (`tests/project/test_guide_examples_run.py`), and the README's copies of examples are the guide's.
 
-- every link between them resolves (`test_docs_links.py`);
-- every config a page shows follows the schema;
-- every example is run by some test (`test_guide_examples_run.py`);
-- the README's copies of examples are the guide's.
+A config or a call is tested when an example runs with it. No test here checks the pages' links, or what the text around the examples says. When you change something the guide or the specs name, search them for it.
 
 ### Live tests, on testnets and in test modes
 
@@ -100,7 +97,7 @@ When to run them:
 - After a change to what every rail shares, run all of them.
 - When pympp's pin moves, rerun `tests/unit/rails/mpp/test_mpp_push.py`. It runs pympp's own broadcast against a stand-in node. A push refusal counts as spent only because pympp hands over a transfer once it succeeded.
 
-A test without its keys skips, so check that nothing you meant to run was skipped. Without the wallet file, or without `PROVO_LIVE_TESTNET=1`, the live tests skip.
+A test without its keys skips, so check that nothing you meant to run was skipped. Without `PROVO_LIVE_TESTNET=1`, every live test skips, and without the wallet file, the x402 and MPP ones do.
 
 What each live test covers:
 
@@ -117,7 +114,7 @@ What each live test covers:
   - Lithic's also checks a card under a conditional rule that declines every merchant but one. That card goes first. Charged elsewhere, it is declined, and the next card pays.
   - Keys, and the cards they reuse: `$PROVO_STRIPE_TEST_KEY_FILE` and `$PROVO_LITHIC_SANDBOX_KEY_FILE` ([Setting up testnets and keys](testnets.md#what-the-live-tests-read)).
 - **`tests/integration/live/test_x402_batch.py`** runs a batch-settlement channel on Base Sepolia, settled by x402.org, against a seller built on the SDK's own resource server. It makes a deposit, three requests by voucher and the cooperative refund. Then `resolve_channel` reads the claim and the refund from the contract. One verified chain. It spends a small amount of test USDC.
-- **`tests/integration/live/test_mpp_charge.py`** makes plain MPP payments on Tempo's Moderato testnet, through `provo.apay`, against pympp's own charge server. One settles. One reply is lost on purpose after the transfer and resolved from the chain. One verified chain. The faucet tops the payer up when it runs low. It uses test pathUSD.
+- **`tests/integration/live/test_mpp_charge.py`** makes plain MPP payments on Tempo's Moderato testnet, through `provo.apay`, against pympp's own charge server. One settles. One reply is lost on purpose after the transfer and resolved from the chain. One verified chain. Two more tests pay in push mode, where the payer broadcasts the transfer. The faucet tops the payer up when it runs low. It uses test pathUSD.
 - **`tests/integration/live/test_mpp_session.py`** runs an MPP session on Tempo's Moderato testnet against pympp's own session server, whose account the testnet's faucet funds. It makes a deposit, requests by voucher, the seller's settlement midway and the close. Then `resolve_session` reads the escrow. One verified chain. It uses test pathUSD.
 - **`tests/integration/live/test_ucp_checkout.py`** and **`tests/integration/live/test_acp_checkout.py`** pay checkouts through `provo.pay` with real Stripe shared payment tokens, in test mode. The business is the library's stand-in. At complete, it charges the token it is paid with, from a seller's sandbox.
   - A checkout within its token settles.
@@ -128,13 +125,22 @@ What each live test covers:
   - a charge over the token's limit is refused and leaves the token usable;
   - one charge uses the token up.
 - **`tests/integration/live/test_x402_ton.py`** pays on TON through requests and httpx, and resolves a lost reply from the chain.
-- **`tests/integration/live/test_x402_mezo.py`** pays an 18-decimal token over $10 through Permit2, and resolves a lost reply.
+- **`tests/integration/live/test_x402_mezo.py`** pays an 18-decimal token over $10 through Permit2, and resolves a lost reply, on the `exact` and `upto` schemes.
 
 The TON and Mezo tests run the SDK's own facilitator locally, for tests only, because the public one doesn't settle them.
 
 ## Adding a rail
 
 [Adding a rail](adding-a-rail.md) says what a new rail is made of, every place its name is added, the tests it is merged with, and the documents that change with it.
+
+## The clients of the hosted services
+
+`policy(url=…)` and `vault(url=…)` are clients of a hosted policy engine and a hosted vault, which aren't open yet, over [the service protocol](../specs/linkhash-service-protocol.md). They have one rule:
+
+- **A client may** put a request together, sign it, send it, pass on the answer and verify it.
+- **A client never** decides a payment, copies a service's rules or limits, or explains how a service checks a request. That is the service's own.
+
+A service checks everything itself, whatever the client did. A change that adds a request to a client says so in its pull request, and changes the protocol with it.
 
 ## Releasing
 
@@ -143,9 +149,9 @@ The three distributions are released together, at one version, by a tag on a com
 - **`develop`** is the default branch. Every change is merged there by a pull request, Dependabot's included.
 - **`main`** holds released code only. It has no commits of its own: a release moves it forward to a commit of `develop`. Nothing is merged or squashed into it, so the two never drift apart.
 
-### Before the first release
+### Set up once
 
-Set these up once, in the repository's settings on GitHub and on PyPI:
+These are set in the repository's settings on GitHub and on PyPI:
 
 1. **Rulesets for the two branches.** `develop`, the default branch, takes pull requests only, squashed, with an approval and every check of CI passed. `main` can't be deleted or force-pushed, takes only a commit that passed every check of CI, and is moved by the maintainers only.
 2. **A tag ruleset for `v*` tags.** Under Settings, Rules, Rulesets, add a tag ruleset that targets `v*`. Restrict creation, update and deletion to the maintainers, so nobody else can push a release tag.
@@ -156,8 +162,8 @@ Set these up once, in the repository's settings on GitHub and on PyPI:
 
 ### Each release
 
-1. Set the version in each `packages/*/pyproject.toml`, and the pins on each other. `linkhash-provo` pins `linkhash==<version>`, and `linkhash-provo-sdk-check` pins `linkhash-provo==<version>`.
-2. In `CHANGELOG.md`, turn `## [<version>] - Unreleased` into the release's date, `## [<version>] - YYYY-MM-DD`. Keep the link line for it at the bottom.
+1. Set the version in each `packages/*/pyproject.toml`, and the pins on each other. `linkhash-provo` pins `linkhash==<version>`, and `linkhash-provo-sdk-check` pins `linkhash-provo==<version>`. Then run `uv lock` in each package's folder and in `examples/quickstart`: CI installs from the lock files.
+2. In `CHANGELOG.md`, turn `## [<version>] - Unreleased` into the release's date, `## [<version>] - YYYY-MM-DD`. Add its link line at the bottom.
 3. Run `python scripts/release_version.py v<version>`. It says whether the versions, the pins and the changelog agree. Merge the change to `develop`, and wait for CI to pass on it there.
 4. Move `main` forward to that commit: `git push origin <commit>:main`. GitHub refuses it if a check hasn't passed, or if `main` would lose a commit.
 5. Tag the commit `v<version>` and push the tag. The Release workflow (`.github/workflows/release.yml`) then:
@@ -196,7 +202,7 @@ The local index is checked first, so a package of the same name on PyPI is never
 uv run python scripts/live_from_local_index.py      # every rail
 ```
 
-**Tracked files only.** The public repository is filled with `git archive` of a commit, so it holds the files git tracks and nothing else. What git ignores or doesn't track, such as `.venv/`, `.installs/`, a `.mypy_cache/` or coverage data, never reaches it: commit what it should carry.
+**Tracked files only.** This repository holds the files git tracks and nothing else. What git ignores, such as `.venv/`, `.installs/`, a `.mypy_cache/` or coverage data, stays on your machine: commit what the repository should carry.
 
 ## Repository layout
 
@@ -209,4 +215,5 @@ uv run python scripts/live_from_local_index.py      # every rail
 | `packages/linkhash-provo-sdk-check/` | The SDK checker (`linkhash-provo-sdk-check`, command `provo-sdk-check`): whether an installed SDK still has everything Provo reads from it |
 | `examples/quickstart/` | The Quickstart ([Getting started](getting-started.md)): a first receipt against a local seller that fakes settlement |
 | `examples/published/` | One chain's receipts, anchors and publication records, made up, to check yourself ([Publications](your-chain.md#publications-so-nobody-you-included-can-rewrite-it)) |
+| `scripts/`, `tests/` | What checks, builds and releases the packages together, and its tests |
 | `LICENSE` | MIT License |

@@ -6,11 +6,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..._adapters._quote import acheckout_quote, acheckout_terms, checkout_quote, mcp_failed
-from ..._adapters._reply import mcp_object
-from ..._adapters.block._deciding import deny
-from ..._adapters.block._errors import MandateViolation
-from ..._adapters.block._payment import quoting
+from ..._internal._quote import acheckout_quote, acheckout_terms, checkout_quote, mcp_failed
+from ..._internal._reply import mcp_object
+from ..._internal.block._deciding import deny
+from ..._internal.block._errors import MandateViolation
+from ..._internal.block._payment import quoting
 from ._ap2 import checkout_jwt
 from ._common import ATTACHMENT, RAIL, _payee
 from ._models import unread
@@ -21,8 +21,8 @@ if TYPE_CHECKING:
 
     import httpx
 
-    from ..._adapters.block._block_state import BlockState
-    from ..._adapters.picking._marks import McpSession
+    from ..._internal.block._block_state import BlockState
+    from ..._internal.picking._marks import McpSession
     from ...spec.quote import Quote
 
 

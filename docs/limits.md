@@ -9,7 +9,7 @@ A **policy** puts your own limits on the payments an agent makes, on every rail.
 
 You make a policy once with `policy()`. Then you give it where your rails are set up, `provo.setup(config, policy=…)`, or where you attach a client, `attach(signer, client, policy=…)`. It decides every payment made through them.
 
-This is the **Policy** of the specs' [vocabulary](../specs/provo-vocabulary.md), checked by the library in your process. A policy can also be one that LinkHash's policy engine holds and decides outside your process. `policy(url=…)` makes that kind from the engine's address ([A policy engine decides: `policy(url=…)`](#a-policy-engine-decides-policyurl)).
+This is the **Policy** of the specs' [vocabulary](../specs/provo-vocabulary.md), checked by the library in your process. A policy can also be one that LinkHash's policy engine, which isn't open yet, holds and decides outside your process. `policy(url=…)` makes that kind from the engine's address ([A policy engine decides: `policy(url=…)`](#a-policy-engine-decides-policyurl)).
 
 Your policy decides every payment first. That includes the UCP checkouts that the user's AP2 mandate also decides: the policy is the umbrella over the mandate ([Your policy, and the user's mandate](#your-policy-and-the-users-mandate)).
 
@@ -70,7 +70,7 @@ refused: policy briefings: budget, remaining:0 (0.01 USDC would pass the budget 
 
 **What it decides, and how:**
 
-- **Before anything is signed.** Each rail asks the policies at the point where it first knows the most it can charge ([Where each rail decides](#where-each-rail-decides)). A refusal stops the payment there. Nothing is signed or sent, the receipt is `policy_blocked` and names the decision, and the block raises `PolicyBlocked`.
+- **Before anything is sent.** Each rail asks the policies at the point where it first knows the most it can charge ([Where each rail decides](#where-each-rail-decides)). A refusal stops the payment there. Nothing is sent, and nothing is signed either, except a payment channel's deposit: with your own key, the SDK signs it before the policies can read what it moves. The receipt is `policy_blocked` and names the decision, and the block raises `PolicyBlocked`.
 - **Each limit in one currency.** Write a limit as `{"USDC": "20"}`, with the currency as the rail reports it (`USDC`, `pathUSD`, `USD`) and the amount as a string. A payment is checked only against the limits in its own currency, and nothing is ever converted. A USDC payment doesn't count against a USD budget.
 - **A currency with no limit is refused.** When a policy has money limits, a payment in a currency none of them names is refused with `currency_mismatch`.
 - **Two currencies are two limits.** A policy never pegs one currency to another. `budget={"USD": "20", "USDT": "20"}` lets the agent spend 20 USD on cards and checkouts, and separately 20 USDT on-chain. That is 40 dollars' worth in all, while USDT holds its peg.
@@ -85,10 +85,10 @@ refused: policy briefings: budget, remaining:0 (0.01 USDC would pass the budget 
 | `max_per_tx` | The most one payment can charge. "tx" means a payment here, not an on-chain transaction | `per_tx_cap` |
 | `max_per_day` | The total for a calendar day in UTC, as card issuers count it | `daily_cap` |
 | `budget` | The total over every payment this policy decided | `budget` |
-| `merchant_allowlist` | Whom the agent may pay: hosts, origins, URLs, merchant ids or wallet addresses | `merchant_not_in_allowlist` |
+| `merchant_allowlist` | Whom the agent may pay: hosts, origins, URLs or merchant ids | `merchant_not_in_allowlist` |
 
 - **Allowlist matching.** Entries match exactly, ignoring case. They are matched against whom the agent asked to pay, never against what the seller says about itself.
-- **What's left.** Each cap's reason is followed by what's left of it, as in `remaining:0.05`.
+- **What's left.** The reasons `daily_cap` and `budget` are followed by what's left, as in `remaining:0.05`.
 
 **What it gives back:**
 
@@ -131,8 +131,9 @@ The policy judges payments, not the mandate. A mandate of $50 per payment isn't 
 | Rail | Decided at | At the most it can charge |
 |---|---|---|
 | x402 | the SDK's before-payment hook, after its own spend controls | the price (`exact`), or its maximum (`upto`) |
+| x402 batch settlement | each deposit, once the SDK has signed it and before it is sent. With a vault that signs for the agent, before it is signed | the deposit. Vouchers aren't decided: they spend from the deposit |
 | MPP charge | pympp's choice of the challenge to pay | the challenge's amount |
-| MPP session | each deposit, the opening one and each top-up, as it leaves for the seller | the deposit. pympp signs it first, and only the seller can broadcast it, so a refused one moves nothing. Vouchers aren't decided: they spend from the deposit |
+| MPP session | each deposit, the opening one and each top-up, as it leaves for the seller | the deposit. pympp signs it first, unless a vault signs for the agent, and only the seller can broadcast it, so a refused one moves nothing. Vouchers aren't decided: they spend from the deposit |
 | ACP | `delegate_payment`, before the token is issued; else `complete` | the allowance's `max_amount`; else the session's total |
 | UCP | the tokenizer's call, before the token is issued; else `complete`, or `ucp.mandates()` | the token's usage limit; else the checkout's total |
 | Cards | `cards.issue`, `cards.use` or `cards.paying_with`, before the card is used | the card's limit (a card with no limit is refused) |
@@ -257,7 +258,7 @@ What each receipt counts:
 |---|---|
 | `settled` | what it charged (`amountSettled`) |
 | `pending`, `settlement_unknown`, until something resolves it | the most it may have charged (`intent.maxMoney`) |
-| `pending` for a person's approval (`human_approval`) | nothing: nothing was signed |
+| `pending` for a person's approval (`human_approval`) | nothing: nothing was sent |
 | a payment channel's deposit (`escrowed`), the opening one and each top-up | what moved into escrow, once |
 | a channel's requests and settlements | nothing more: their money moved with the deposit |
 | `released`, a channel's unused rest coming back | taken off again, when one policy decided every deposit the channel had. With deposits under several policies, whose money came back can't be told, so each keeps counting what it deposited |
@@ -288,7 +289,7 @@ The refused payment counts nothing. It prints:
 {'USDC': '0.02'} {'USDC': '0'} {} {'USDC': '0.02'}
 ```
 
-- **A resolution counts in place of the receipt it resolves.** That covers `resolve()` and `resolve_session()`.
+- **A resolution counts in place of the receipt it resolves.** That covers `resolve()`, `resolve_channel()` and `resolve_session()`.
 - **Money that came back outside Provo** comes off when you pass it. Refunds and chargebacks go in `credits=`, as `provo.check_refunds(...).credits()` gives them ([Money that came back: refunds and disputes](your-chain.md#money-that-came-back-refunds-and-disputes)).
 
 **Read once, when it's made.** A policy reads `receipts=` and `credits=` when `policy()` makes it. After that it counts only the payments it decides itself. So a policy you keep across many payments doesn't see what happens outside them:
@@ -387,24 +388,23 @@ q-4 policy_blocked deny ['engine_error: TimeoutError'] local False
 ```
 
 - **It fails closed.** A decider that raises, or answers anything but a `Decision`, refuses the payment with `engine_error` or `engine_answer_invalid`.
-- **`ask` waits for a person.** It stops the payment for a person's approval. Nothing is signed, the receipt is `pending` (`human_approval`) and names the decision, and `pay()` or the block raises `ApprovalRequired`. Paying it once approved is a new block, which your decider then allows. Record the approval in it and use it once.
+- **`ask` waits for a person.** It stops the payment for a person's approval. Nothing is sent, the receipt is `pending` (`human_approval`) and names the decision, and `pay()` or the block raises `ApprovalRequired`. Paying it once approved is a new block, which your decider then allows. Record the approval in it and use it once.
 - **A quote asks too.** `provo.quote` and a rail's `quote()` ask each policy what it would decide, with `request.quote` set to true. They sign, hold and pay nothing. A decider with side effects, such as an approval used once, a count of its own or a message to a person, should leave them for the payment.
-- **`policy_mode="shadow"` tries a rule before enforcing it.** The decision is recorded but doesn't count. A shadow decision holds nothing and carries no token, and the receipt's verdict is what the other decisions combine to.
+- **`policy_mode="shadow"` tries a rule before enforcing it.** The decision is recorded but doesn't count. A shadow decision holds nothing, and the library issues no token for it, though a service's may carry its own. The receipt's verdict is what the other decisions combine to.
 - **It decides outside the policy's lock, from a copy.** The policy sets the payment's amount aside and copies what it counts, then asks your decider. `request.held` is the policy's other payments running now; this payment's amount is set aside but not in it.
 
   So a slow decider holds up only its own payment. Other payments under the policy are decided meanwhile, with its amount set aside, and get the amount back if your decider says no.
-- **From asyncio, an x402 or MPP charge doesn't hold the loop.** Inside `apay()`, an x402 or MPP charge runs a decider that has only `decide()` on a thread. It awaits one that also has `async def adecide(request)`, so the event loop goes on meanwhile.
-- **Other rails call `decide()` on the loop.** An ACP or UCP checkout, over REST or MCP, an MPP session's deposit and an x402 batch-settlement deposit call `decide()` on the event loop. It holds the loop while it runs, so keep it quick and give it a timeout.
+- **From asyncio, a decider doesn't hold the loop.** Under `apay()`, or through an async client you attached, a decider that has only `decide()` runs on a thread. One that also has `async def adecide(request)` is awaited. One exception: an MPP session's deposit that a vault signs or checks is decided inside the SDK's signer, on the loop ([In production](production.md)). Give your decider a timeout either way.
 - **A decider that keeps its own counts,** such as a service you run, sets each payment aside on its side as it decides. `record(receipts)` gives it each block's receipts after the block ends, so it can count the payment or give it back.
 
-  Give what it sets aside an expiry too, in case the agent stops before a payment's block ends. LinkHash's policy engine works differently: it counts what it approved, and is sent no receipts ([A policy engine decides: `policy(url=…)`](#a-policy-engine-decides-policyurl)).
+  Give what it sets aside an expiry too, in case the agent stops before a payment's block ends. LinkHash's policy engine works differently: it is sent no receipts ([A policy engine decides: `policy(url=…)`](#a-policy-engine-decides-policyurl)).
 - **A policy service's own decision** carries its `decision_id`, `policy_mode="enforce"` and its own token. The library issues a token only in local mode. A service's decision may also name its own policy with `policy_id`. The decision is then recorded under that name, in place of the one `policy()` was given, and is the service's to count.
 
 **What was decided, during the payment.** While a payment runs, `provo.decided()` gives what was decided about it: the verdict so far, every decision with its token, and the intent and offer they decided on. It's for code that the rail's SDK calls inside the block, such as a wallet that signs through a vault ([What a local policy can't guarantee](#what-a-local-policy-cant-guarantee)).
 
 ## A policy engine decides: `policy(url=…)`
 
-**LinkHash's policy engine** is a hosted service, apart from the agent ([With LinkHash's services](services.md)). It holds **one policy for each group of agents**, written and signed by the group's people, and decides each payment an agent of the group puts to it.
+**LinkHash's policy engine** is a hosted service, apart from the agent, and isn't open yet ([With LinkHash's services](services.md)). [Join the waitlist](https://www.linkhash.ai/#join) and we'll notify you when it's ready. It holds **one policy for each group of agents**, written and signed by the group's people, and decides each payment an agent of the group puts to it.
 
 `policy(url=…)` makes that policy yours to give, from the engine's address, in place of limits in your code. The library alone reaches the engine, with nothing more to install. It speaks to it over an open protocol ([the protocol](../specs/linkhash-service-protocol.md)).
 
@@ -475,14 +475,14 @@ True
 - **To keep limits of your own as well, make them a second policy.** Give both, as in `setup(config, policy=[mine, limits])`. Each decides in the order given, and the first refusal stops the payment ([Several policies, and payments at once](#several-policies-and-payments-at-once)). The engine is asked only about what yours allowed.
 - **Make the policy once.** The engine is asked as the policy is made, so make it once and set up your rails with it. A setup the engine turns away raises `IntegrationError` there, with the engine's own `code`. [The protocol](../specs/linkhash-service-protocol.md#133-the-engines-codes) lists the codes.
 - **An engine out of reach at setup.** An engine that can't be reached is logged, and the policy is made all the same. It refuses every payment until the engine answers.
-- **It fails closed.** Nothing is signed when the engine can't answer, turns the setup away, or gives a verdict that isn't signed with a key the engine publishes.
+- **It fails closed.** Nothing is sent when the engine can't answer, turns the setup away, or gives a verdict that isn't signed with a key the engine publishes.
 - **An engine that can't answer decided nothing.** The payment raises `PolicyUnavailable`, a `PolicyBlocked`. Its receipt is `failed` with `policy_unavailable`, and its next step is `retry_later`. Pay again under the same idempotency key once the engine is back.
 - **The other two are refusals.** They are `policy_blocked`, with the reason `engine_error: IntegrationError` or `engine_error: PolicyServiceError`. Fix the setup; the log has the engine's own words.
 - **The engine keeps the counts.** It is sent no receipts and no figures, so nothing your agent says about its own spending is used. `limits.spent` and `limits.held` are this run's payments only, for your own display, and `limits.left` is `None`.
 
 **On the receipt, and checking it:**
 
-- **The decision names the engine's policy** as the engine names it, in `policyId`. Here that is `acme/research`. It has `policyMode: "enforce"`, the engine's own `decisionId` and its policy's version, and, on an allow, the engine's signed token.
+- **The decision names the engine's policy** as the engine names it, in `policyId`. Here that is `acme/research`. It has `policyMode: "enforce"`, the engine's own `decisionId`, its policy's version, and the engine's signed token, on a refusal or an ask as on an allow.
 - **`verify` checks that token against the engine's keys,** given as `policy_service_keys=` apart from your receipt keys. Read the keys the engine publishes at `GET /v1/jwks` with `linkhash.core.engine_key_history.engine_key_history()`, as the example does. Each key comes with its history. Reading them needs no enrollment, so whoever checks your receipts can read them too.
 - **A replaced engine key still checks what it signed before.** A token by a key the engine retired checks only when it was issued before the retirement and lasts no longer than 300 seconds. A token by a key that leaked never checks.
 - **Only the engine's keys count.** An `enforce` decision whose token any other key issued, your own among them, fails. Whoever checks your receipts takes the engine's keys from the engine, not from you.
@@ -530,7 +530,7 @@ settled
   - `waiting`: your `timeout` ran out first.
 
   The answer says no more than a refusal does: not who answered, nor what they wrote.
-- **It's a notice, never a permission.** Nothing here approves or pays. On `approved`, pay the same thing again under the same idempotency key. The engine decides the payment then, with every cap checked, and that is when it's paid. A seller that quotes again meanwhile changes nothing.
+- **It's a notice, never a permission.** Nothing here approves or pays. On `approved`, pay the same thing again under the same idempotency key. The engine decides the payment then, and that is when it's paid. A seller that quotes again meanwhile changes nothing.
 - **A refusal stands.** Trying a refused payment again is refused with `approval_refused`, and nobody is asked a second time.
 - **Waiting can take hours.** Work that can wait that long sets the payment aside and reads `limits.asked(...)` later, from any copy of the agent. The decision's id is on the pending receipt.
 
@@ -539,7 +539,7 @@ settled
 A policy in your process stops the payments your own code makes through Provo. It doesn't contain an agent that's been compromised, or code that pays some other way. Four limits follow from where the policy and the keys are:
 
 - **The policy runs inside the agent.** It checks every payment made through an attached client, inside a block. A payment made any other way isn't checked: the wallet key used directly, another HTTP client, or a process without the policy. A compromised or buggy agent can skip it.
-- **A local signer is a key in the agent's process.** `LocalSigner` signs receipts with a key your code holds, and whoever holds it can sign any receipt. So a chain proves what that key says happened, and that nothing was changed, dropped or forged since. It doesn't prove the agent couldn't lie.
+- **A local signer is a key in the agent's process.** `LocalSigner` signs receipts with a key your code holds, and whoever holds it can sign any receipt. So a chain proves what that key says happened, and that nothing before its newest receipt was changed, dropped or forged since. It doesn't prove the agent couldn't lie.
   - Keep the seed where you keep secrets.
   - Or sign through a remote signer, which keeps the key out of the process: a KMS or HSM behind the `RecordSigner` interface. Give it as `setup(signer=…)`, or as `"receipt_signing_key": {"signer": …}` with `setup(keyed_signer=…)`.
 - **A self-issued decision token proves no more than its receipt.** In local mode, the token is signed with the agent's own key, the receipt's key. `verify` checks that it's consistent: the same decision, the same intent and offer, and the payment sent before the token expired.
@@ -559,15 +559,15 @@ And three about counting:
 
 | Call | What it does |
 |---|---|
-| `policy(*, policy_id, max_per_tx=, max_per_day=, budget=, merchant_allowlist=, receipts=, credits=, decider=)` | A policy. Give it to `setup()` or to a rail's `attach()` as `policy=`, alone or in a list in the order they decide. Every argument is a keyword. Raises `ValueError` for rules it can't read, no rules at all, or a budget or daily cap without `receipts=`. Raises `TypeError` for an amount that isn't a string (`1.5`), rules beside `decider=`, a decider with no `decide()`, or parameters that don't go together: a policy of your own's beside `url=`, or the engine's without it |
+| `policy(*, policy_id, max_per_tx=, max_per_day=, budget=, merchant_allowlist=, receipts=, credits=, decider=)` | A policy. Give it to `setup()` or to a rail's `attach()` as `policy=`, alone or in a list in the order they decide. Every argument is a keyword. Raises `ValueError` for rules it can't read, no rules at all, or a budget or daily cap without `receipts=`. Raises `TypeError` for an amount given as a float or a bool (`1.5`), rules beside `decider=`, a decider with no `decide()`, or parameters that don't go together: a policy of your own's beside `url=`, or the engine's without it |
 | `NO_POLICY` | What to give `setup()` or an `attach()` as `policy=` to pay with no policy, said outright. Leaving `policy=` out is a `TypeError` |
 | `policy(*, url, instance_key=None, enrollment_token=None, instrument=None, config=None)` | The policy LinkHash's policy engine holds for this agent's group, by the engine's address. A setting not given is read from the config's `policy` section, when its `url` is this address. Raises `ValueError` for an address that isn't one, a setting it can't read, or no `instance_key` or `instrument` anywhere, and `IntegrationError` for a setup the engine turns away. The arguments of a policy of your own raise `TypeError` beside `url=`, each named, and so does an engine's setting without `url=` |
 | `limits.asked(about, wait=0)`, `limits.wait_for_answer(about, timeout)` | What became of a payment the engine asked a person about. These belong to the policy's engine: a policy engine's, or your own decider's when it has `asked()` and `wait_for_answer()`. Any other raises `TypeError`. `about` is the `ApprovalRequired`, its payment, or the decision's or the ask's id. `asked` returns `{"askId", "state", "expiresAt"}`. `wait_for_answer` returns the state: `"waiting"`, `"approved"`, `"refused"`, `"lapsed"` or `"used"` |
 | `limits.spent`, `limits.held`, `limits.left` | Per currency: what its payments count, what's running now, and what's left. `left` is `None` with your own decider, and with a policy engine, which keeps the counts |
-| `PolicyBlocked` | A policy refused the payment before anything was signed. `e.payment.receipt` is its receipt. `MandateViolation` is the user's mandate's refusal ([AP2 mandates](mandates.md)) |
+| `PolicyBlocked` | A policy refused the payment before anything was sent ([How it works](#how-it-works)). `e.payment.receipt` is its receipt. `MandateViolation` is the user's mandate's refusal ([AP2 mandates](mandates.md)) |
 | `ApprovalRequired` | A policy asked for a person's approval. `e.payment.receipt` is `pending` (`human_approval`) |
 | `Decision(kind, reasons=(), *, policy_version=, policy_mode=, decision_id=, token=, policy_id=)` | A decider's answer. `kind` is a `VerdictKind`, or `"allow"`, `"deny"` or `"ask"`. `policy_mode` is a `PolicyMode`, `"local"` by default. `policy_id` is a policy service's own name for the policy it decided under |
 | `DecisionRequest` | What a decider decides: the payment, and what the policy counts already |
-| `provo.decided()` | While a payment runs: its verdict so far, and the intent and offer decided on, with the decision tokens a vault needs. `None` outside a block |
+| `provo.decided()` | While a payment runs: its verdict so far, and the intent and offer decided on, with the decision tokens a vault needs. `None` outside a block, or before anything is decided |
 | `PolicyServiceError`, `EngineUnavailable`, `IntegrationError` (from `linkhash.provo`) | What a hosted service's client raises, each a `PolicyServiceError`. `EngineUnavailable` means the engine couldn't answer: ask again. A decider of your own may raise it too. `IntegrationError` means the setup is wrong; its `code` is the engine's |
 | `linkhash.core.services`, for code that holds the instance itself | `Instance`, and its key in a `KeyFile` or a store of yours (`InstanceKeys`), as [the protocol](../specs/linkhash-service-protocol.md) defines them |

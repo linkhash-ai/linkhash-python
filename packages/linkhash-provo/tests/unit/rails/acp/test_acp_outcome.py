@@ -50,7 +50,7 @@ def test_completed_without_an_order_may_have_charged():
         ("requires_escalation", "payer_action", "escalation"),
         ("complete_in_progress", "counterparty", None),
         ("in_progress", "counterparty", None),
-        ("pending_approval", "human_approval", None),
+        ("pending_approval", "counterparty", None),  # the merchant's person, or the buyer's: not a policy that asked
     ],
 )
 def test_each_pending_status_says_what_it_waits_for(status, reason, action):

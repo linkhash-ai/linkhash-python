@@ -6,7 +6,7 @@
 2. The business prices it.
 3. The agent completes it with a payment credential from one of the business's payment handlers.
 
-Use UCP when the business you pay serves it. A business serves UCP over one of two bindings:
+Use UCP when the business you pay serves it. UCP has four bindings, and Provo supports two:
 
 - **REST:** `/checkout-sessions`, then `/complete`.
 - **MCP:** the same operations, as MCP tools.
@@ -14,7 +14,7 @@ Use UCP when the business you pay serves it. A business serves UCP over one of t
 A checkout also needs a payment credential, and sometimes the user's mandates:
 
 - **The payment credential** comes from a payment handler the business lists, in its `/.well-known/ucp` profile and on each checkout.
-- **With Stripe's handler** (`com.stripe.payments`), the credential is a Stripe shared payment token, bound to the checkout and limited to an amount. It comes from the handler's tokenizer (`/tokenize`), or from your own Stripe account ([Paying a checkout through Stripe](acp.md#paying-a-checkout-through-stripe-acp-and-ucp)).
+- **With Stripe's handler** (`com.stripe.payments`), the credential is a Stripe shared payment token, limited to an amount. The handler's tokenizer (`/tokenize`) binds it to the checkout. One from your own Stripe account is bound to the seller, and names the checkout only in its metadata ([Paying a checkout through Stripe](acp.md#paying-a-checkout-through-stripe-acp-and-ucp)).
 - **The user's mandates.** A business that uses UCP's AP2 extension signs its checkouts, and asks for the user's AP2 mandates at `complete`. [A UCP checkout under the user's mandates](../mandates.md#a-ucp-checkout-under-the-users-mandates) covers them. This page says only what they change for the checkout ([Signed checkouts](#signed-checkouts-ucps-ap2-extension)).
 
 Provo signs one receipt for each checkout you complete or cancel, and links it to your previous receipt ([How it works](../concepts.md)).
@@ -110,7 +110,7 @@ The instrument paid with is the one the checkout selects, or else the cart's. UC
 
 | Step | When | What it does |
 |---|---|---|
-| `ucp.tokenize(tokenizer, credential=…)` | A handler with a tokenizer, such as Stripe's | Asks the tokenizer (`/tokenize`) for a token bound to the checkout (`binding`) and limited to its total (`usage_limits`). `limit=` caps it lower, in minor units. `credential=` is what to tokenize, as your handler takes it. The step returns what the tokenizer returns. It sends what you tokenize, such as a card's details, so it is always your code, never a setting. A `card` credential logs a warning, since Provo can't tell from a card's details whether the card is locked to a merchant ([Cards](cards.md)) |
+| `ucp.tokenize(tokenizer, credential=…)` | A handler with a tokenizer, such as Stripe's | Asks the tokenizer (`/tokenize`) for a token bound to the checkout (`binding`) and limited to its total (`usage_limits`). `limit=` caps it lower, in minor units. `credential=` is what to tokenize, as your handler takes it. The step returns what the tokenizer returns. It sends what you tokenize, such as a card's details, so it is always your code, never a setting. A `card` or `pan` credential logs a warning, since Provo can't tell from a card's details whether the card is locked to a merchant ([Cards](cards.md)) |
 | `ucp.issue_shared_payment_token(shop, key=…, payment_method="pm_…")` | Stripe's handler, without a tokenizer of your own | Issues a Stripe shared payment token from your Stripe account for each checkout. It goes to the Stripe profile the checkout's `com.stripe.payments` handler names, or to another one that `seller=` names. It is limited as a tokenizer's token is. The step returns `{"type": "stripe_payment_token", "token": "spt_…"}`. A checkout whose handlers don't include Stripe's is refused before anything is issued (`provo.NotTaken`), and `pay()` moves on to your next option. Stripe's rules for these tokens are in [Paying a checkout through Stripe](acp.md#paying-a-checkout-through-stripe-acp-and-ucp) |
 | Any function of yours | A handler of your own | Takes the checkout, a dict, and returns the credential. It may be async with `apay` |
 
@@ -118,7 +118,7 @@ Attach the tokenizer's client too, as above. Your policies decide the token's li
 
 **Under UCP's AP2 extension**, the business has signed the checkout. When you give the user's mandates (`mandates=`), `pay()` follows AP2's order:
 
-1. `ucp.mandates()` decides, with your policies first and then the mandate, and closes both mandates.
+1. `ucp.mandates()` checks the business's signature, when you gave its keys. Then your policies decide, then the mandate, and it closes both mandates.
 2. Your credential step is given the payment mandate too, as `credential(checkout, payment_mandate)`, for your credential provider (`provo.ucp(…, credential_provider=…)`). What it returns is the credential.
 3. The checkout mandate goes with `complete`.
 
@@ -241,8 +241,8 @@ It prints `ucp settled`.
 - **`intent.maxMoney`** is the token's `usage_limits.max_amount` when the block asked for a token. Otherwise it is the total.
 - **How final.** A completed checkout is `reversible_window` by default, since the usual handlers take cards. If one of your handlers moves money that can't be taken back, such as a stablecoin transfer, name it by `handler_id`: `attach(signer, http, policy=…, finality={"my_crypto_handler": "irreversible"})`. Pass the same to `resolve(...)`.
 - **The idempotency key.** UCP requires an `Idempotency-Key` on `complete` and `cancel`. If your request has none, Provo sets it to the block's idempotency key. UCP says to retry a lost `complete` only with the same key, and only after Get Checkout couldn't tell how it ended.
-- **One payment per block.** A second `complete` or `cancel` in the same block isn't sent (`provo.OnePaymentPerBlock`). A `complete` with no block open isn't sent either (`provo.NoPaymentBlock`).
-- **No receipt without a payment.** A block with no `complete` or `cancel` gives no receipt, since browsing isn't paying.
+- **One payment per block.** After a `complete`, another `complete` or a `cancel` in the same block isn't sent (`provo.OnePaymentPerBlock`). After a `cancel`, a `complete` is still sent, and can charge. A `complete` with no block open isn't sent either (`provo.NoPaymentBlock`).
+- **No receipt without a payment.** A block with no `complete` or `cancel` gives no receipt, since browsing isn't paying. The exceptions are payments stopped earlier. A token request or `ucp.mandates()` that is stopped gives a receipt: `policy_blocked` when refused, `pending` when a person must approve it, `failed` when the policy engine can't answer. A token request is also `failed` when the checkout is signed and its mandates aren't closed yet, and `ucp.mandates()` when you gave `business_keys` and the business's signature is missing or doesn't hold. A credential step that fails after `ucp.mandates()` closed the user's mandates gives one too: `failed`, with `validation_failed`.
 
 ## Over MCP
 
@@ -250,7 +250,7 @@ UCP's MCP binding has the same checkout operations, as MCP tools: `create_checko
 
 `attach_mcp(signer, session, policy=…)` watches your MCP client session's `call_tool` and returns the session. The session can be the official [MCP SDK](https://pypi.org/project/mcp/)'s `Client` or `ClientSession`, or anything with an async `call_tool`. The receipt is the same as over REST, with `railDetail.transport: "mcp"`.
 
-**Give `attach_mcp` the business's URL** as `business=`, the URL where its profile is. An MCP checkout has no URL of its own. With `business=`, each receipt names the business as whom it pays (`intent.to.url`, `railDetail.business`), and a policy's `merchant_allowlist` matches that. Without it, the receipt names only the checkout, and an allowlist refuses the payment.
+**Give `attach_mcp` the business's URL** as `business=`, the URL where its profile is. An MCP checkout has no URL of its own. With `business=`, each receipt names the business as whom it pays (`intent.to.url`, `railDetail.business`), and a policy's `merchant_allowlist` matches that. Without it, `intent.to` names only the checkout, and an allowlist refuses the payment. `railDetail.business` may still name the business, as its order link does.
 
 **With `pay()`:** call `await provo.apay(endpoint, rails=[session], options=provo.ucp(cart=…, credential=…, profile=…))` with the session that `attach_mcp()` returned. `profile` is your UCP profile's URL, sent in each call's `meta`. Your credential step may be sync or async. `ucp.tokenize` on an `httpx.AsyncClient` is async.
 
@@ -312,7 +312,7 @@ mcp settled https://shop.example
 
 - **From a config** whose `ucp.transports` lists `"mcp"`, call `await provo.apay(endpoint, rails=rails, options=provo.ucp(cart=…, transport="mcp"))`.
   - It makes an MCP session to the business's MCP endpoint for the call. That is the MCP SDK's `Client(endpoint)`, or your own client from `setup(…, mcp_client=…)`.
-  - The session is attached with the config's UCP settings. The config's profile goes in each call's `meta`, and its tokenizer is asked over REST.
+  - The session is attached with the config's UCP settings. The config's profile goes in each call's `meta`. The config's credential, a Stripe shared payment token, is asked of Stripe directly.
   - Whom it pays is the endpoint's origin. When the business serves MCP somewhere else, give the business's URL as `provo.ucp(merchant=…)`.
 - **A quote goes over MCP too.** `await provo.aquote(endpoint, rails=[session], options=provo.ucp(cart=…))` opens the checkout with `create_checkout` and reads it with `get_checkout`. `rails=rails` with `transport="mcp"` works too. `apay(q, …)` then completes that checkout.
 
@@ -419,16 +419,17 @@ It prints `ucp mcp settled`.
 
 | What `complete` returned | Receipt |
 |---|---|
-| The checkout `completed`, with an order | `settled`: the order id and the checkout total; `reversible_window` (cards) unless `finality=` says otherwise |
+| The checkout `completed`, with an order | `settled`: the order id and the checkout total (the amount decided, when the reply names another currency); `reversible_window` (cards) unless `finality=` says otherwise |
 | `complete_in_progress` | `pending` (the business is working) |
 | `requires_escalation`, or a 3-D Secure action (`dev.ucp.common.payment.three_ds_challenge`) | `pending` (payer action: a handoff through `continue_url`, or the challenge's URL) |
 | `incomplete` or `ready_for_complete` with an error message (`payment_failed`, `out_of_stock`, …), `canceled`, `ucp.status: "error"`, a `4xx` other than `429` | `failed`: nothing was charged. A `payment_failed` of a total over the token's limit is `limit_exceeded` |
-| After `complete`, a status UCP's SDK doesn't declare | `settlement_unknown`: Provo can't tell whether the order was placed, so `resolve()` asks the business again |
-| No connection: `complete` raised `httpx.ConnectError` (or `ConnectTimeout`, `PoolTimeout`, `ProxyError`, `UnsupportedProtocol`) out of the block | `failed` (`rail_unavailable`, retry with the same key): it never reached the business |
-| A `5xx`, a `429`, no reply, or a `2xx` whose body is neither a checkout nor an error | `settlement_unknown`: it may have charged |
+| After `complete`, a status UCP's SDK doesn't declare, or `completed` with no order | `settlement_unknown`: Provo can't tell whether the order was placed, so `resolve()` asks the business again |
+| No connection: `complete` raised `httpx.ConnectError` (or `ConnectTimeout`, `PoolTimeout`, `ProxyError`, `UnsupportedProtocol`) out of the block, or inside `pay()` or `apay()` | `failed` (`rail_unavailable`, retry with the same key): it never reached the business |
+| A `5xx`, a `429`, no reply, or a `2xx` whose body is neither a checkout nor an error, or can't be read | `settlement_unknown`: it may have charged |
 | `cancel`, answered with the checkout `canceled` | `cancelled` |
+| `cancel`, answered otherwise | `failed` (`validation_failed`): the business didn't confirm the cancel. The receipt of the `complete` says what was paid |
 
-A connection error you catch inside the block can't be told apart from a lost reply, so let it leave the block.
+A connection error you catch inside a block of your own can't be told apart from a lost reply, so let it leave the block.
 
 ## Quote, cancel and resolve
 
@@ -438,7 +439,7 @@ A connection error you catch inside the block can't be told apart from a lost re
 - When it is closed or not ready, the quote is `unavailable` and says why.
 - A quote makes no receipt.
 
-The quote is decided by the policy the client was attached with ([Where each rail decides](../limits.md#where-each-rail-decides)). It first checks what `complete` would check, and it closes nothing and holds nothing:
+The quote is decided by the policy the client was attached with ([Where each rail decides](../limits.md#where-each-rail-decides)). It first checks what `complete` would check, and it completes nothing and holds nothing:
 
 - **With the business's keys given,** it checks the business's signature on the checkout. If the checkout is unsigned, or the signature doesn't hold, the quote is `unsupported` (`validation_failed`), since `complete` wouldn't be sent.
 - **On a checkout the business signed, with the user's mandate open,** it checks the mandate's amount and payee, and the open checkout mandate's merchants and items. These are the checks `ucp.mandates()` makes after your policies when you pay ([A UCP checkout under the user's mandates](../mandates.md#a-ucp-checkout-under-the-users-mandates)). A refusal makes the quote's verdict `deny`.
@@ -543,7 +544,7 @@ settled ord_1 merchant_query
 
 A business that uses UCP's AP2 extension signs each checkout (`ap2.merchant_authorization`), and asks for the user's mandates at `complete`. What Provo does with the mandates is in [A UCP checkout under the user's mandates](../mandates.md#a-ucp-checkout-under-the-users-mandates). This section covers how the business's signature is checked.
 
-- **Pass the business's keys** to `attach(..., business_keys=keys)`. These are the `keys[]` of its profile. You can also pass a function that is given each checkout's URL and returns the keys.
+- **Pass the business's keys** to `attach(..., business_keys=keys)`. These are the `keys[]` of its profile. You can also pass a function that is given each checkout's URL and returns the keys. Over MCP a checkout has no URL, so it is given `None`.
 - **The check runs before `complete` is sent,** on the checkout being completed, as last fetched. If the signature doesn't hold, the checkout isn't signed, or the signature can't be read, `ucp.MerchantAuthorizationInvalid` is raised. Nothing is sent, and the receipt is `failed`.
 - **AP2's SDK makes the check,** with its `jwt_helper.verify_jwt`. It checks the checkout JWT that AP2's mandates carry: the detached signature, with its checkout put back. So the check needs AP2's SDK, as the mandates do ([AP2 mandates, Install](../mandates.md#install)).
 - **Without AP2's SDK,** `attach()` and `attach_mcp()` with the business's keys raise `ImportError` before any call, saying what to install. So does `setup()` when the config gives the keys. Otherwise a checkout the business signs would be paid without the check.
@@ -552,21 +553,21 @@ A business that uses UCP's AP2 extension signs each checkout (`ap2.merchant_auth
 UCP's own rules:
 
 - **The two profiles decide.** The business signs its checkouts, and asks for the mandates, only when its profile and the platform's both list the AP2 extension. A profile is a party's stable identity, cacheable for at least 60 seconds, so it carries no per-session setting.
-- **Once on, there's no fallback.** A checkout under the extension can't complete without the user's mandates. With none given, Provo asks for no token and sends no `complete`. It raises `ucp.MandateRequired`, and the receipt is `failed` with `validation_failed`.
+- **Once on, there's no fallback.** A checkout under the extension can't complete without the user's mandates. With none given, Provo asks for no token and sends no `complete`. A `payment()` block raises `ucp.MandateRequired`, `pay()` returns it as `p.error`, and the receipt is `failed` with `validation_failed`.
 - **So a platform that pays both ways has two profiles.** One lists AP2 and one doesn't, and each has rails of its own (`platform_profile_url`). The platform pays each checkout with the rails that opened it.
 - **The business's keys go with AP2.** With keys given, Provo completes only a checkout the business signed, and a business signs only under the extension.
 - **The signature is ES256, ES384 or ES512.** Its header names the algorithm and the key's `kid`. A checkout signed any other way doesn't hold, whatever keys the business publishes.
 
 ## Request signatures
 
-UCP lets a platform sign its requests with RFC 9421 HTTP Message Signatures, the same shape as Web Bot Auth. Signing is yours to do, with your client. With `provo.setup()`, pass an `httpx.Auth` as `auth=`.
+UCP lets a platform sign its requests with RFC 9421 HTTP Message Signatures, the same shape as Web Bot Auth. Signing is yours to do, with your client. With `provo.setup()`, pass `auth={"ucp": your_auth}`, an `httpx.Auth`. It signs the REST requests to the business. It isn't given the request that issues a Stripe token, which goes to Stripe through a client of its own.
 
 When a REST `complete` carries a `Signature-Input`, Provo records its `keyid` and `tag` (`railDetail.signatureKeyId`, `signatureTag`). That ties the payment to the key you publish.
 
 ## What to know
 
 - **A reply UCP's SDK doesn't read isn't UCP's.** A checkout, an order or a profile is one only when it has what UCP's schema requires: a checkout's links, its subtotal and total, a payment handler's `version`. Provo treats a reply without them as follows:
-  - Before `complete`, `pay()` passes that option over, and a quote is `unavailable`. Each says what UCP's schema found, and never a value.
+  - Before `complete`, `pay()` passes that option over, and a quote is `unavailable`. `pay()` and `ucp.quote()` say what UCP's schema found, and never a value. `provo.quote()` says only that the business opened no checkout.
   - After `complete`, the receipt is `settlement_unknown` until `resolve()` reads a checkout.
   - `discover` offers nothing from such a profile.
   - `check_refunds` lists such an order as unchecked.
@@ -605,4 +606,4 @@ Checkout ready_for_complete None
 ## Testing against UCP
 
 - **With no money:** use a business's own test endpoint. Stripe's shared payment tokens work in test mode, between two sandboxes. The agent's sandbox issues the token, and the business's sandbox charges it ([Paying a checkout through Stripe](acp.md#paying-a-checkout-through-stripe-acp-and-ucp)).
-- **Provo's own tests** pay a stand-in business that answers as UCP's REST and MCP bindings say. They run offline, with real test-mode tokens, as this page's examples do. See [Tests](../contributing.md#tests), and the keys in [Setting up testnets and keys](../testnets.md).
+- **Provo's own tests** pay a stand-in business that answers as UCP's REST and MCP bindings say. They run offline, as this page's examples do, with a stand-in for Stripe that makes up its tokens. The live tests, run only on request, use real test-mode tokens. See [Tests](../contributing.md#tests), and the keys in [Setting up testnets and keys](../testnets.md).

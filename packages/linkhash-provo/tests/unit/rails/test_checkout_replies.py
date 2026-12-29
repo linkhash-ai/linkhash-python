@@ -18,13 +18,17 @@ from support.checkout_shop import BASE, COMPLETE, Shop  # noqa: E402
 from support.sdks import CHECKOUT_RAILS, needs  # noqa: E402
 from support.values import present  # noqa: E402
 
-from linkhash.provo import NO_POLICY, LocalSigner, payment  # noqa: E402
+from linkhash import provo  # noqa: E402
+from linkhash.provo import NO_POLICY, LocalSigner, PolicyBlocked, payment, policy  # noqa: E402
 from linkhash.provo.rails import acp, ucp  # noqa: E402
 from linkhash.provo.spec.verdicts import deciding  # noqa: E402
 
 SIGNER = LocalSigner(bytes(range(32)))
 RAILS = {"acp": acp, "ucp": ucp}
 SESSIONS = {"dear": {"total": 89900, "merchant": "shop_bad"}, "cheap": {"total": 1000, "merchant": "shop_ok"}}
+
+# what each rail's option needs besides the checkout: UCP's instrument, which the credential goes on
+NAMED: dict[str, dict] = {"acp": {}, "ucp": {"cart": {"payment": COMPLETE["ucp"]["payment"]}}}
 
 
 def shop(rail):
@@ -75,6 +79,40 @@ def test_a_complete_that_never_connected_is_failed(rail):
     o = p.receipt.to_dict()["outcome"]
     assert s.completes == [] and o["status"] == "failed", o
     assert o["error"]["code"] == "rail_unavailable" and o["error"]["retryAction"] == "retry_same_key"
+
+
+@pytest.mark.parametrize("sync", [True, False], ids=["pay", "apay"])
+@pytest.mark.parametrize("rail", CHECKOUT_RAILS)
+def test_a_complete_that_never_connected_is_failed_through_pay_too(rail, sync):
+    """pay() and apay() keep the error on the payment rather than raise it. Catches it lost to the receipt, which then
+    says the payment may have gone through."""
+    s = Shop(rail, SESSIONS)
+    s.complete_with = "unreachable"
+    transport = httpx.MockTransport(s)
+    client = httpx.Client(transport=transport) if sync else httpx.AsyncClient(transport=transport)
+    http = RAILS[rail].attach(SIGNER, client, policy=NO_POLICY)
+    given = COMPLETE["acp"]["payment_data"] if rail == "acp" else {"type": "token", "token": "t"}
+    option = getattr(provo, rail)(checkout="cheap", credential=lambda _: given, **NAMED[rail])
+    call = {"rails": [http], "options": option, "agent_name": "a", "idempotency_key": "k", "prev_hash": None}
+    p = provo.pay(BASE, **call) if sync else asyncio.run(provo.apay(BASE, **call))
+    assert isinstance(p.error, httpx.ConnectError) and s.completes == []
+    o = present(p.receipt).to_dict()["outcome"]
+    assert (o["status"], o["error"]["code"]) == ("failed", "rail_unavailable"), o
+
+
+def test_a_checkout_waiting_for_a_person_s_approval_counts_toward_the_budget():
+    """ACP's pending_approval comes after complete: the payment data was sent, and the order may still be placed.
+    Catches it counted as nothing, as when your own policy asks before anything is signed: a second checkout then
+    passes the same budget."""
+    s = Shop("acp", {"one": {"total": 1000, "merchant": "m"}, "two": {"total": 1000, "merchant": "m"}})
+    s.complete_with = "approval"
+    budget = policy(policy_id="trip", budget={"USD": "15"}, receipts=[])
+    http = s.client(acp.attach, SIGNER, policy=budget)
+    first = complete(s, http, "acp", "one")
+    with pytest.raises(PolicyBlocked):
+        complete(s, http, "acp", "two")
+    assert s.completes == ["one"]
+    assert (first["outcome"]["status"], first["outcome"]["pendingReason"]) == ("pending", "counterparty")
 
 
 def test_a_refused_connection_through_a_real_transport_is_failed():
@@ -239,3 +277,56 @@ def test_a_checkout_whose_total_can_t_be_read_quotes_as_unavailable(rail):
     )
     q = provo.quote(BASE, rails=[client], options=opt)
     assert q.status.value == "unavailable" and q.offer is None
+
+
+@pytest.mark.parametrize(
+    ("rail", "answer"),
+    [
+        ("acp", 500),
+        pytest.param("ucp", 500, marks=needs("ucp_sdk")),
+        pytest.param("ucp", "completed", marks=needs("ucp_sdk")),
+    ],
+)
+def test_a_cancel_the_merchant_didn_t_make_isn_t_cancelled(rail, answer):
+    """A cancel that failed, or came once the order was placed: the receipt can't say the checkout was cancelled."""
+    s, http = shop(rail)
+    s.cancel_with = answer
+    with payment(agent_name="a", idempotency_key="k", prev_hash=None) as p:
+        http.get(f"/{s.path}/dear")
+        http.post(f"/{s.path}/dear/cancel", json={})
+    o = present(p.receipt).to_dict()["outcome"]
+    assert s.cancels == ["dear"] and o["status"] == "failed" and o["error"]["code"] == "validation_failed"
+
+
+@pytest.mark.parametrize("rail", CHECKOUT_RAILS)
+def test_a_late_reply_to_another_checkout_s_cancel_isn_t_the_complete_s(rail):
+    """One checkout's cancel is answered only after another's complete was sent, and lost: the complete stays unknown.
+    Catches the cancel's reply read as the complete's, so an order that may be placed is recorded as failed."""
+    s = Shop(rail, SESSIONS)
+    s.complete_with = "lost"
+
+    async def go():
+        canceling, completed = asyncio.Event(), asyncio.Event()
+
+        async def answer(request):
+            if request.url.path.endswith("/cancel"):
+                canceling.set()
+                await completed.wait()
+            return s(request)
+
+        client = httpx.AsyncClient(base_url=BASE, transport=httpx.MockTransport(answer))
+        http = RAILS[rail].attach(SIGNER, client, policy=NO_POLICY)
+        with payment(agent_name="a", idempotency_key="k", prev_hash=None) as p:
+            await http.get(f"/{s.path}/dear")
+            await http.get(f"/{s.path}/cheap")
+            cancel = asyncio.create_task(http.post(f"/{s.path}/cheap/cancel", json={}))
+            await canceling.wait()
+            with contextlib.suppress(httpx.ReadTimeout):
+                await http.post(f"/{s.path}/dear/complete", json=COMPLETE[rail])
+            completed.set()
+            await cancel
+        return present(p.receipt).to_dict()
+
+    r = asyncio.run(go())
+    assert (s.completes, s.cancels) == (["dear"], ["cheap"])
+    assert r["outcome"]["status"] == "settlement_unknown" and r["railDetail"]["sessionId"] == "dear"

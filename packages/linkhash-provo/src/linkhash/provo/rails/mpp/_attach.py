@@ -8,14 +8,14 @@ from typing import TYPE_CHECKING, Any, cast
 
 from linkhash.core.times import now_rfc3339
 
-from ..._adapters._http import paying_client
-from ..._adapters._policy import attached
-from ..._adapters._reply import http_reply
-from ..._adapters.block._deciding import aauthorize
-from ..._adapters.block._errors import NO_BLOCK, ONE_ATTEMPT, NoPaymentBlock, OnePaymentPerBlock
-from ..._adapters.block._state import claim, current
-from ..._adapters.picking._marks import mark
-from ..._adapters.vault._checks import checking
+from ..._internal._http import paying_client
+from ..._internal._policy import attached
+from ..._internal._reply import http_reply
+from ..._internal.block._deciding import aauthorize
+from ..._internal.block._errors import NO_BLOCK, ONE_ATTEMPT, NoPaymentBlock, OnePaymentPerBlock
+from ..._internal.block._state import claim, current
+from ..._internal.picking._marks import mark
+from ..._internal.vault._checks import checking
 from ._common import MODES, RAIL, log
 from ._outcome import fresh_challenge
 from ._receipt import _Receipts
@@ -28,10 +28,10 @@ if TYPE_CHECKING:
     from mpp import Credential
     from mpp.client import ChallengeCandidate, ClientMethod
 
-    from ..._adapters._policy import Policies
-    from ..._adapters.block._block_state import BlockState
-    from ..._adapters.vault._checks import VaultChecks
-    from ..._adapters.vault._vault import Vault
+    from ..._internal._policy import Policies
+    from ..._internal.block._block_state import BlockState
+    from ..._internal.vault._checks import VaultChecks
+    from ..._internal.vault._vault import Vault
 
 # pympp's order_challenges: given the candidates, those to try, in order; sync or async
 type OrderChallenges = Callable[
@@ -75,8 +75,8 @@ def attach(
         The client to send your requests through.
 
     Raises:
-        TypeError: `methods` is an `Mpp` object or holds a session method, `policy` is not a policy, or transport
-            settings are given beside your own `transport=`.
+        TypeError: `methods` is an `Mpp` object or holds a session method, `policy` is not a policy, `vault` is not a
+            vault, or transport settings are given beside your own `transport=`.
         ValueError: A vault is given and a non-Tempo method doesn't pay through it.
     """
     from mpp.client import PaymentTransport
@@ -92,7 +92,7 @@ def attach(
         )
     checks = checking(vault)
     if checks is not None:
-        from ..._adapters._tempo_signing import install_tempo_signing
+        from ..._internal._tempo_signing import install_tempo_signing
 
         install_tempo_signing()
         checks.prepare("mpp")
@@ -182,7 +182,7 @@ class _Attachment(_Receipts):
             state.paying = mine
         if state.paying is not mine:
             raise OnePaymentPerBlock("one paid request per payment() block")
-        readable = [c for c in candidates if self.token_of(c.challenge)[1] is not None]
+        readable = [c for c in candidates if self._payable(c.challenge)]
         if candidates and not readable:
             claim(state, self)
             state.aborted = self._unreadable(candidates[0].challenge)

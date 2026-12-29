@@ -4,12 +4,12 @@ What changes when the agent goes to production: where its keys live, and how man
 
 ## Your keys, and where they should live
 
-Provo signs receipts with your receipt key, and each rail's SDK signs payments with your payment keys. In this guide's examples, each sits in a file or an environment variable; in production, none should be a file on the agent's host:
+Provo signs receipts with your receipt key. Your payment keys sign the x402 and MPP payments: `setup()` reads each one your config names, holds it in the agent's process, and signs for the rail's SDK with it. In this guide's examples, each sits in a file or an environment variable; in production, none should be a file on the agent's host:
 
 | Key | Signs | In the examples | In production | What it protects |
 |---|---|---|---|---|
 | The receipt key (Provo's `signer=`) | every receipt, and a local policy's decision tokens | `LocalSigner(seed)`: a 32-byte seed in a `0600` file, or an environment variable | a remote signer, behind Provo's signer interface (below): a KMS, an HSM or a signing service that signs Ed25519, so the key can't be copied off the agent's host | who wrote the receipts: a stolen key forges receipts that verify. A remote signer stops the theft, but while the agent's host is compromised, it can still be asked to sign |
-| The payment keys (x402, MPP) | each transfer | a key file each rail's SDK reads (`payer_key`) | a hosted vault, `vault(url=…)`: the agent holds no payment key, and the vault signs only what the policy engine approved. Its signers go to `setup()` in place of the key: `x402_signers=` (x402), `mpp_methods=` (MPP) | the money |
+| The payment keys (x402, MPP) | each transfer | a key file or a variable that `setup()` reads (`payer_key`) | a signer of yours, such as a KMS's, named in the config (`{"signer": "<ref>"}`, below). Once LinkHash's hosted services open, a vault, `vault(url=…)`: the agent holds no payment key, and the vault signs only what the policy engine approved. Its signers go to `setup()` in place of the key: `x402_signers=` (x402), `mpp_methods=` (MPP) | the money |
 | The instance key (`policy(url=…)`'s `instance_key`) | each request to the policy engine and the vault, as this running copy of the agent | a file the library makes and keeps (`instance_key`) | a store of yours where your other keys are (a KMS): a `linkhash.core.services.InstanceKeys`, given in code as `policy(url=…, instance_key=your_store, …)`, so the key never leaves it; or else a file only the agent can read, one for each running copy | who asks for a decision or a signature: a stolen key asks as this agent until it is replaced |
 | The API keys (Stripe, Lithic, a PSP) | each rail's API calls | a test key, in a file the config names | a restricted key with only what Provo's rails need (Stripe: read access to Issuing for the card rail, and issuing shared payment tokens if your checkouts pay with the config's tokens), in a secret manager, rotated | the accounts behind them |
 
@@ -21,12 +21,16 @@ Provo signs receipts with your receipt key, and each rail's SDK signs payments w
 
 A remote signer isn't a vault. It keeps the key off the agent's host, but it signs whatever the agent asks. A vault checks each payment before it signs it.
 
-**A vault: `vault()`.** LinkHash's payments vault authorizes payments beside the policy engine that decides them: it signs, or lets through, only a payment the engine approved. So its policy is always the engine's, `policy(url=…)`, and a vault given a policy of your own is refused when it is made. It takes one of two addresses:
+**A vault: `vault()`.** The vault is one of LinkHash's hosted services, which [aren't open yet](services.md). [Join the waitlist](https://www.linkhash.ai/#join) and we'll notify you when they're ready. Until then your agent signs with its own keys, your own policy decides each payment, and you leave out `setup()`'s `vault=`. The vault authorizes payments beside the policy engine that decides them: it signs, or lets through, only a payment the engine approved. So its policy is always the engine's, `policy(url=…)`, and a vault given a policy of your own is refused when it is made.
 
-- **`vault(url=…, policy=…, instrument=…)`: the vault holds the keys.** Each chain's wallet, the card issuer's API key and Stripe's stay in the vault, away from the agent. `instrument` is what pays, as the policy engine names it.
-- **`vault(countersign_url=…, policy=…)`: the agent keeps its own keys.** The agent signs with the keys in its config, as without a vault. The vault checks each payment before it is sent, and countersigns it once settled.
+The vault countersigns either way: each payment it checks, before it is sent, and again once settled, on the rails whose settlement it can countersign. What you choose is who signs it, by which of two parameters you give the vault's address in. One vault can do both, so the address may be the same:
 
-A vault that holds the keys gives the rails what they would otherwise make from your keys:
+- **`vault(url=…, policy=…, instrument=…)`: the vault signs for the agent.** Each chain's wallet, the card issuer's API key and Stripe's stay in the vault, away from the agent. `instrument` is what pays, as the policy engine names it. It is a name, not a key: which key it is, only the vault knows.
+- **`vault(countersign_url=…, policy=…)`: the agent signs for itself.** The agent signs its x402 payments and its MPP payments on Tempo with the keys in its config. The vault checks each one before it is sent, and countersigns it once settled. Cards, Stripe tokens and MPP's EVM and Stripe methods aren't paid this way: beside any vault, they go through `vault(url=…)` only, and `setup()` refuses the config's own card issuer key and Stripe key.
+
+`keys.signs_for_agent` says which of the two a vault is.
+
+A vault that signs for the agent gives the rails what they would otherwise make from your keys:
 
 | Call | Where it goes |
 |---|---|
@@ -40,9 +44,9 @@ A vault given `countersign_url` has none of these: the agent's own keys pay. Eac
 
 More about vaults:
 
-- **Payment channels.** x402's batch settlement and an MPP session go through the vault too. Each deposit is decided before the vault signs it.
-- **Cards.** A card from the vault is for one purchase.
-- **Every payment is checked before it is sent.** With `setup(vault=…)`, the vault sees each payment before it is sent, whoever signed it. A payment it won't countersign isn't sent, and raises `NotSent`.
+- **Payment channels.** x402's batch settlement and an MPP session go through the vault too. Each deposit is decided before the vault signs it. With `countersign_url`, the agent signs each deposit first, and it is decided before the vault checks it. After a restart, a channel left open may need the vault's `remember_channel()` ([Payment channels](channels.md) says when).
+- **Cards.** A card the vault mints is for one purchase. An instrument that is one predefined card is used for each purchase, with `cards.use()`: the vault opens it for the approved amount. If its charges can't be read then, `use()` closes it again and raises.
+- **Every x402 and MPP payment is checked before it is sent.** With `setup(vault=…)`, the vault sees each one before it is sent, whoever signed it. If you attach your own x402 client to pay from a wallet the remote vault holds, give `attach()` the same `vault=`, which payment channels need. A payment it won't countersign isn't sent, and the receipt is `failed` and says why. When the vault doesn't sign an x402 payment, because it refuses or can't be reached, the receipt says only that no payment was created. A checkout paid with a credential step of your own doesn't go through the vault.
 
 **The vault's word, on the receipt.** A vault countersigns a payment twice:
 
@@ -68,15 +72,15 @@ What can stand in place of the settled countersignature, in the receipt's `count
 
 **From asyncio.** `setup()` makes the sync clients once. The async clients, x402's httpx client, MPP's, the checkouts' and MCP's, are made for each call, in that call's event loop.
 
-For an x402 or MPP charge, `apay()` awaits the policy engine and the vault. The payment doesn't hold its event loop while either answers.
+For an x402 or MPP charge, `apay()` awaits the policy engine and the vault. The payment doesn't hold its event loop while either answers, except an MPP payment a vault signs or checks: the SDK signs on the loop, so it waits there for the vault. MPP's Stripe method asks the vault on a thread.
 
 - A UCP or ACP checkout through an async client awaits the policy engine too: at its requests, its quote, its `issue_shared_payment_token` step and the user's mandates. Use `await ucp.amandates()` in place of `ucp.mandates()`.
-- A vault issues a checkout's Stripe token on a thread.
+- A vault issues a checkout's Stripe token on a thread. The token never lasts past the engine's approval, rounded up to a whole minute.
 
 Two things are sync by their nature:
 
 - **A card.** Pay it from asyncio with `await asyncio.to_thread(provo.pay, …)`.
-- **A channel's deposit signed by a vault**, in x402's batch settlement or an MPP session. What the deposit moves is known only inside the SDK's signer, which is a plain function. So the policy is asked there, on the loop, and several payments on one loop wait for them together.
+- **An MPP session's deposit signed or checked by a vault.** What the deposit moves is known only inside the SDK's signer, a plain function that pympp calls on the loop. So the policy and the vault are asked there, and several payments on one loop wait for them together. x402's SDK signs on a thread, so its batch settlement deposits don't hold the loop.
 
 Each pairing of a policy and the keys says plainly what it protects:
 

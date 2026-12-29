@@ -103,9 +103,10 @@ def signed_shop():
     return s, s.client(ucp.attach, SIGNER, business_keys=[key.jwk()])
 
 
-def complete(s, http, sid, *, look_at=()):
+def complete(s, http, sid, *, look_at=(), then=()):
+    """Complete sid, looking at it after the checkouts in look_at and before those in then."""
     with payment(agent_name="a", idempotency_key=f"k-{sid}", prev_hash=None) as p:
-        for other in (*look_at, sid):
+        for other in (*look_at, sid, *then):
             http.get(f"/{s.path}/{other}")
         with contextlib.suppress(ucp.MerchantAuthorizationInvalid, ucp.MandateRequired):
             http.post(f"/{s.path}/{sid}/complete", json=COMPLETE["ucp"])
@@ -119,6 +120,13 @@ def waits_for_the_mandates(r) -> bool:
     return r["railDetail"]["merchantAuthorizationVerified"] is True and message.startswith("mandate_required")
 
 
+def refused_for_its_signature(r) -> bool:
+    """Complete wasn't sent because the business's signature didn't verify, not for want of a mandate."""
+    message = (r["outcome"].get("error") or {}).get("message") or ""
+    refused = r["outcome"]["status"] == "failed" and message.startswith("merchant_authorization_invalid")
+    return refused and r["railDetail"]["merchantAuthorizationVerified"] is False
+
+
 @needs("ucp_sdk", "ap2")
 def test_with_the_business_s_keys_a_good_signature_passes_its_check():
     s, http = signed_shop()
@@ -129,18 +137,26 @@ def test_with_the_business_s_keys_a_good_signature_passes_its_check():
 @needs("ucp_sdk", "ap2")  # the business's keys need AP2's SDK, which checks their signature
 @pytest.mark.parametrize("signature", [None, "garbage", "eyJhbGciOiJFUzI1NiJ9.e30.c2ln", {"not": "a jws"}])
 def test_with_the_business_s_keys_an_unsigned_or_unreadable_checkout_isn_t_completed(signature):
+    """Catches a signature that can't be read taken as verified: the receipt says it's the signature that stopped it,
+    where a good one would only wait for the mandates."""
     s, http = signed_shop()
     s.signature["dear"] = signature
     r = complete(s, http, "dear")
-    assert s.completes == [] and r["outcome"]["status"] == "failed"
+    assert s.completes == [], r["outcome"]
+    if signature is None:
+        assert r["outcome"]["error"]["message"].startswith("merchant_authorization_missing")
+    else:
+        assert refused_for_its_signature(r), r["outcome"]
 
 
 @needs("ucp_sdk", "ap2")
-def test_another_checkout_s_good_signature_doesn_t_count():
+@pytest.mark.parametrize("seen", [{"look_at": ["cheap"]}, {"then": ["cheap"]}], ids=["before", "after"])
+def test_another_checkout_s_good_signature_doesn_t_count(seen):
+    """Catches a checkout completed on the signature of another one, looked at before it or after it."""
     s, http = signed_shop()
     s.signature["dear"] = "garbage"
-    r = complete(s, http, "dear", look_at=["cheap"])  # cheap's signature is good, dear's isn't
-    assert s.completes == [] and r["outcome"]["status"] == "failed"
+    r = complete(s, http, "dear", **seen)  # cheap's signature is good, dear's isn't
+    assert s.completes == [] and refused_for_its_signature(r), r["outcome"]
 
 
 @needs("ucp_sdk", "ap2")

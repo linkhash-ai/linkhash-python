@@ -36,7 +36,7 @@ def test_anchors_close_windows_one_after_another_and_say_what_they_don_t_cover()
     first = anchor(records[:3], KEY, name="briefing-agent")
     second = anchor(records[3:5], KEY, prev=first, name="briefing-agent")
     assert (
-        first["schemaVersion"] == SCHEMA
+        first["schemaVersion"] == "linkhash-anchor/1.0"  # as the anchors already made say
         and first["prevAnchorRoot"] == "genesis"
         and second["prevAnchorRoot"] == first["root"]
     )
@@ -96,6 +96,28 @@ def test_an_anchor_edited_forged_missing_or_out_of_place_is_caught():
         assert not check_anchors(records, [junk], KEYS).ok  # pyright: ignore[reportArgumentType]  (refused, never raised)
 
 
+def test_records_since_an_earlier_check_carry_on_from_what_was_recorded_then():
+    """Catches a later window that can only be checked with every record since the first, and one accepted that
+    carries on from an anchor, or a record, the checker never recorded."""
+    records = chain(5)
+    first = anchor(records[:2], KEY)
+    second = anchor(records[2:], KEY, prev=first)
+    ended = records[1]["receiptHash"]
+    assert check_anchors(records[2:], [second], KEYS, continue_from=[first["root"], ended]).ok
+    for recorded in ([], [first["root"]], [ended], [first["root"], records[0]["receiptHash"]]):
+        assert not check_anchors(records[2:], [second], KEYS, continue_from=recorded).ok, recorded
+
+
+def test_two_anchors_carrying_on_from_one_recorded_root_are_a_fork():
+    """Catches a fork right after an earlier check passing the later one, as it never would with every anchor there."""
+    records = chain(5)
+    first = anchor(records[:2], KEY)
+    one, other = anchor(records[2:4], KEY, prev=first), anchor(records[4:], KEY, prev=first)
+    ended = [first["root"], records[1]["receiptHash"], records[3]["receiptHash"]]  # each window's start, recorded
+    report = check_anchors(records[2:], [one, other], KEYS, continue_from=ended)
+    assert not report.ok and "two anchors link to the same one" in str(report.error)
+
+
 def test_a_window_is_consecutive_records_and_never_empty():
     records = chain(4)
     with pytest.raises(ValueError, match="at least one record"):
@@ -124,6 +146,9 @@ def test_one_record_is_shown_to_be_in_its_window_with_a_short_proof():
     assert not included(records[5], proof, {**closing, "root": "sha256:" + "0" * 64}, KEYS)
     assert not included(records[5], proof, closing, [OTHER.public_key()])
     assert not included(records[5], {**proof, "index": 4}, closing, KEYS)
+    # one thing it says changed, and nothing else: a size its path would fit too, another anchor's id, another record's
+    for changed in ({"size": 16}, {"anchorId": "anch_other"}, {"receiptId": "r4"}):
+        assert not included(records[5], {**proof, **changed}, closing, KEYS), changed
     assert not included(records[5], {}, closing, KEYS) and not included({}, proof, closing, KEYS)
     with pytest.raises(LookupError):
         prove_inclusion(records, closing, "r99")
@@ -144,3 +169,34 @@ def test_anchors_that_link_in_a_circle_are_caught_and_never_walked_for_ever():
     back = resigned({**third, "root": first["root"]})  # the anchor after the third is the second again
     found = check_anchors(records, [first, second, back], KEYS)
     assert not found.ok and "link in a circle" in str(found.error) and found.broken_at == second["anchorId"]
+
+
+def test_a_record_is_covered_by_one_chain_of_anchors_only():
+    """Catches two anchors that both start from "genesis" over the same records accepted, and each record counted
+    twice: more anchored than there are records."""
+    records = chain(4)
+    found = check_anchors(records, [anchor(records, KEY), anchor(records[:2], KEY)], KEYS)
+    assert not found.ok and "another anchor already covers" in str(found.error)
+    assert found.anchored <= len(records) and found.unanchored >= 0
+
+
+def test_text_from_an_anchor_can_t_rewrite_a_terminal_s_line():
+    """Catches an anchor's own text put in the error as it is: control characters, or a thousand characters."""
+    records = chain(2)
+    closing = anchor(records, KEY)
+    for hostile in ("\x1b[2K\rok: 2 anchored\n", "r" * 1000):
+        elsewhere = resigned({**closing, "window": {**closing["window"], "fromReceipt": hostile}})
+        stranger = resigned({**closing, "agent": {**closing["agent"], "keyFingerprint": hostile}})
+        for doc in (elsewhere, stranger):
+            error = str(check_anchors(records, [doc], KEYS).error)
+            assert error.isprintable() and len(error) < 200, error
+
+
+@pytest.mark.parametrize("member", ["receiptId", "receiptHash", "prevReceiptHash"])
+@pytest.mark.parametrize("value", [["x"], {"a": 1}])
+def test_a_record_whose_ids_aren_t_text_is_reported_not_raised(member, value):
+    records = chain(2)
+    closing = anchor(records, KEY)
+    records[0] = {**records[0], member: value}
+    report = check_anchors(records, [closing], KEYS)
+    assert not report.ok and report.error

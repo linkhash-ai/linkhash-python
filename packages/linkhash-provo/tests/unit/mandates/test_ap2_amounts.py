@@ -51,13 +51,15 @@ def test_the_budget_left_is_what_ap2_allows():
     assert r["outcome"]["status"] == "settled"
 
 
-def test_a_refund_doesn_t_hide_a_payment_over_the_per_payment_limit():
+def test_a_charge_above_what_was_authorized_is_a_violation_a_refund_doesn_t_hide():
+    """Catches a business that completes for more than the mandate authorized going unreported, by the mandate itself
+    or by check_chain(), or a refund making it look within the limit."""
     b = SignedBusiness(9000)  # 90 USD: within the 100 per payment
     http = shop(b, policy=policy(policy_id="agent", max_per_tx={"USD": "1000"}))
     with (
         mandate(
             issue(amount_range(100)), issuer_key=BANK, agent_key=AGENT, checkout_mandate=checkout_mandate("trip-shop")
-        ),
+        ) as m,
         payment(agent_name="a", idempotency_key="k", prev_hash=None) as p,
     ):
         c = http.post("/checkout-sessions", json={}).json()
@@ -67,6 +69,7 @@ def test_a_refund_doesn_t_hide_a_payment_over_the_per_payment_limit():
     assert p.receipt is not None
     r = p.receipt.to_dict()
     assert r["amountSettled"] == {"amount": "1179.5", "currency": "USD"}
+    assert m.violations == [f"{r['receiptId']}: charged 1179.5 USD, above the 90 USD authorized"]
     [plain] = check_chain([r], issuer_keys=[BANK])
     [credited] = check_chain(
         [r], issuer_keys=[BANK], credits={r["receiptId"]: {"amount": "1100.00", "currency": "USD"}}

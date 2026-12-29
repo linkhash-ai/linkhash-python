@@ -9,6 +9,7 @@ import json
 import sys
 import threading
 import warnings
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -16,9 +17,11 @@ stripe = pytest.importorskip("stripe", reason="install with: uv run --group rail
 lithic = pytest.importorskip("lithic", reason="install with: uv run --group rails ...")
 
 import httpx  # noqa: E402
+from linkhash.core.signing import verify_signature  # noqa: E402
 from support.guide_stand_ins import RailsStub  # noqa: E402
 from support.issuer_servers import lithic_server, stripe_server  # noqa: E402
 from support.lithic_sandbox import FakeLithic  # noqa: E402
+from support.sdks import needs  # noqa: E402
 from support.stripe_issuing import FakeIssuing  # noqa: E402
 from support.stripe_tokens import HANDLER, SELLER, StripeTokens  # noqa: E402
 from support.values import present  # noqa: E402
@@ -125,7 +128,8 @@ def test_a_ucp_checkout_from_the_config_in_one_call(stub, tokens):
     assert (
         issued["fields"]["usage_limits[max_amount]"] == "1000" and issued["fields"]["usage_limits[currency]"] == "usd"
     )
-    assert issued["fields"]["seller_details[network_business_profile]"] == SELLER and issued["auth"] == "Bearer"
+    assert issued["fields"]["seller_details[network_business_profile]"] == SELLER
+    assert issued["auth"] == "Bearer sk_test_agent"  # the config's key
     ucp_calls = [h for _, path, h, _ in sent(stub, "") if path.startswith("/ucp/")]
     assert len(ucp_calls) == 2 and all(h["ucp-agent"] == f'profile="{PROFILE}"' for h in ucp_calls)
     q = provo.quote(
@@ -193,6 +197,13 @@ def test_your_credential_step_and_your_auth_with_the_config_s_clients(stub, toke
     ucp_calls = [h for _, path, h, _ in sent(stub, "") if path.startswith(("/ucp/", "/tokenizer/"))]
     assert len(ucp_calls) == 7 and all(h["signature-input"].endswith('tag="ucp"') for h in ucp_calls)
     assert len(tokens.issued) == 2  # the config's step, for the two apay calls: at Stripe's API, not signed
+
+
+@pytest.mark.parametrize("rail", ["acp", "ucp"])
+def test_a_checkout_rail_needs_httpx_and_setup_says_what_to_install(rail, monkeypatch):
+    monkeypatch.setitem(sys.modules, "httpx", None)  # its import fails, as without it
+    with pytest.raises(ImportError, match=rf'^{rail} needs httpx: pip install "httpx>=0.28"$'):
+        provo.setup({"agent": {"name": "a"}, rail: {}}, policy=NO_POLICY, signer=SIGNER)
 
 
 def test_a_config_s_stripe_tokens_need_stripe_s_sdk_and_setup_says_so_at_once(tokens, monkeypatch):
@@ -444,7 +455,8 @@ def test_cards_from_the_config_pay_through_the_issuer_whose_card_it_is(issuers, 
 def test_a_card_payment_stopped_by_ctrl_c_has_its_receipt_kept_in_the_store(issuers, monkeypatch):
     """pay(store=…) on its own path (a card): Ctrl-C while the merchant is charging leaves the block's receipt kept in
     the store, and the KeyboardInterrupt is what the caller gets, also when the store fails. Catches receipts that
-    only a returned or failed call would keep, and a store's error raised in place of the interrupt."""
+    only a returned or failed call would keep, one left unsigned as the chain moved under it, and a store's error raised
+    in place of the interrupt."""
     from support.receipt_store import MemoryStore
 
     issuing = FakeIssuing()
@@ -464,8 +476,8 @@ def test_a_card_payment_stopped_by_ctrl_c_has_its_receipt_kept_in_the_store(issu
         def append(self, link):
             raise OSError("the database is down")
 
-    store = MemoryStore()
-    for kept_in in (store, Broken()):
+    store, moved = MemoryStore(), MemoryStore(moves=1)
+    for kept_in in (store, moved, Broken()):
         with pytest.raises(KeyboardInterrupt):
             provo.pay(
                 "https://air.example",
@@ -477,6 +489,9 @@ def test_a_card_payment_stopped_by_ctrl_c_has_its_receipt_kept_in_the_store(issu
     [kept] = store.kept()
     assert kept["idempotencyKey"] == "c1" and kept["outcome"]["status"] != "settled"
     assert verify(store.kept(), [SIGNER.public_key()]).ok
+    [linked] = moved.kept()  # after the other payment's receipt that got there first, and signed again
+    assert linked["prevReceiptHash"] == moved.chain[0]["receiptHash"]
+    assert verify_signature(SIGNER.public_key(), linked["receiptHash"].encode(), linked["signature"])
 
 
 def test_a_card_issued_for_the_purchase_by_the_one_issuer_that_issues(issuers, monkeypatch):
@@ -549,6 +564,11 @@ def test_a_card_issued_for_the_purchase_by_the_one_issuer_that_issues(issuers, m
             r"stripe\.issuing\.cardholder_id: set can_issue_cards: true too",
         ),
         (
+            {"stripe": {"secret_key": {"env": "K"}, "issuing": {"financial_account_id": "fa_1"}}},
+            {"K": "sk_test_1"},
+            r"stripe\.issuing\.financial_account_id: set can_issue_cards: true too",
+        ),
+        (
             {"stripe": {"secret_key": {"env": "K"}, "issuing": {"can_issue_cards": "yes"}}},
             {"K": "sk_test_1"},
             r"stripe\.issuing\.can_issue_cards: true lets",
@@ -557,6 +577,11 @@ def test_a_card_issued_for_the_purchase_by_the_one_issuer_that_issues(issuers, m
             {"stripe": {"secret_key": {"env": "K"}, "shared_payment_tokens": {}}},
             {"K": "sk_test_1"},
             r"stripe\.shared_payment_tokens\.payment_method_id",
+        ),
+        (
+            {"lithic": {"api_key": {"env": "K"}, "environment": "sandbox", "account_token": "acct-1"}},
+            {"K": "lithic_key_1"},
+            r"lithic\.account_token: set can_issue_cards: true too",
         ),
         (
             {"lithic": {"api_key": {"env": "K"}}},
@@ -670,3 +695,53 @@ def test_a_config_s_card_cap_false_or_default_holds_a_purchase_as_said(issuers, 
         with pytest.raises(PolicyBlocked, match="120 USD, more than its 50"):
             provo.pay("https://air.example", rails=rails, options=bought, **block("c-cap"))
         assert issuing.creates == 0
+
+
+@needs("ucp_sdk")
+def test_a_handler_s_finality_from_the_config_is_the_receipt_s(stub, tokens):
+    """Catches ucp.finality_by_handler dropped: a payment that can't be reversed recorded as reversible."""
+    cfg = config(stub, tokens)
+    cfg["ucp"]["finality_by_handler"] = {"stripe_payments": "irreversible"}
+    rails = provo.setup(cfg, policy=NO_POLICY, signer=SIGNER)
+    p = provo.pay(f"{stub.url}/ucp", rails=rails, options=provo.ucp(cart=room()), **block("f1"))
+    assert present(p.receipt).to_dict()["outcome"]["finalityClass"] == "irreversible"
+
+
+@pytest.fixture
+def proxy(monkeypatch):
+    """An HTTPS proxy on this machine that refuses every tunnel, for the SDKs' clients to go through: the hosts they
+    asked it for, so a test sees which one a client calls and nothing leaves this machine."""
+    asked: list[str] = []
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_CONNECT(self):
+            asked.append(self.path)
+            self.send_response(502)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    for name in ("NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy", "https_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{server.server_port}")
+    yield asked
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize(
+    ("environment", "host"), [("sandbox", "sandbox.lithic.com:443"), ("production", "api.lithic.com:443")]
+)
+def test_lithic_is_asked_in_the_config_s_environment(proxy, monkeypatch, slept, environment, host):
+    """Catches lithic.environment dropped: a sandbox config that sends its key, and its purchases, to production."""
+    monkeypatch.setenv("LITHIC_KEY", "lithic-key")
+    providers = {"lithic": {"api_key": {"env": "LITHIC_KEY"}, "environment": environment}}
+    rails = provo.setup({"agent": {"name": "trip-agent"}, **providers}, policy=NO_POLICY, signer=SIGNER)
+    card = provo.card("0f6c1d2e-3a4b-4c5d-8e9f-a0b1c2d3e4f5", charge=print)
+    with pytest.raises(lithic.APIConnectionError):
+        provo.pay("https://hotel.example", rails=rails, options=card, **block("env"))
+    assert set(proxy) == {host}

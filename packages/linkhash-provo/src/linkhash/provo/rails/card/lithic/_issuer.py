@@ -6,8 +6,9 @@ import dataclasses
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from ...._internal._header_key import header_key
 from ....spec.outcome import ErrorCode
-from .._common import CardView, Charge, _get, log
+from .._common import CardView, Charge, _get, charge_ids, log
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -185,7 +186,7 @@ class LithicIssuer:
         refuse nothing.
         """
         try:
-            return list(self.lithic.auth_rules.v2.list(card_token=card_id).data)
+            return list(self.lithic.auth_rules.v2.list(card_token=card_id))  # every page
         except Exception as e:
             log.warning("couldn't read Lithic card %s's auth rules (%s): taken as locked to no merchant", card_id, e)
             return []
@@ -206,7 +207,7 @@ class LithicIssuer:
         params: dict = {"card_token": card_id, "page_size": 100}
         if since is not None:
             params["begin"] = datetime.fromtimestamp(since, UTC)
-        listed = self.lithic.transactions.list(**params).data  # newest first, each to the second (Lithic's)
+        listed = list(self.lithic.transactions.list(**params))  # every page, newest first, each to the second
         return [self._named_by(charge_of(t), t) for t in reversed(listed) if _is_purchase(t)]
 
     def charge(self, charge_id: str) -> Charge:
@@ -279,7 +280,7 @@ class LithicIssuer:
             state="OPEN",
             memo=f"provo {key}"[:100],
             **({"account_token": self.account} if self.account else {}),
-            extra_headers={"Idempotency-Key": f"provo-card:{key}"[:255]},
+            extra_headers={"Idempotency-Key": f"provo-card:{header_key(key)}"[:255]},
         )
         return _card(card)
 
@@ -318,52 +319,56 @@ class LithicIssuer:
         self.lithic.cards.update(card_id, state="CLOSED")
 
     def refunds(self, settled: dict, receipts: list[dict]) -> list[tuple[str, int]]:
-        """Read the merchant's refunds of a settled receipt's charge.
+        """Read the merchants' refunds of a settled receipt's charges.
 
         Lithic records a refund as a transaction of its own (a `RETURN`), not linked to the purchase. So a refund counts
-        for this purchase when it is on the same card, from the same merchant (its descriptor), after this purchase, and
-        before the card's next settled purchase at that merchant in `receipts`. The refunds found add up to at most what
-        this purchase settled, oldest first.
+        for this purchase when it is on the same card, from a merchant that charged it for this purchase (its
+        descriptor), after that charge, and before the card's next settled purchase at that merchant in `receipts`. A
+        merchant's refunds found add up to at most what it captured for this purchase, oldest first.
 
         Args:
             settled: The settled receipt, as a dict.
-            receipts: Your chain, to find the card's later purchases at the same merchant.
+            receipts: Your chain, to find the card's later purchases at the same merchants.
 
         Returns:
             `(reference, minor)` for each refund.
         """
-        x = settled.get("railDetail") or {}
-        card, merchant = x.get("cardId"), x.get("merchantName")
-        mine = charge_of(self.lithic.transactions.retrieve(settled["railReference"]))
-        later = [
-            r
+        card = (settled.get("railDetail") or {}).get("cardId")
+        ids = _charges(settled)
+        mine = [charge_of(self.lithic.transactions.retrieve(i)) for i in ids]
+        left: dict[str | None, int] = {}  # by merchant: what it captured, less the refunds found
+        since: dict[str | None, int] = {}  # by merchant: its first charge
+        for c in mine:
+            left[c.merchant_name] = left.get(c.merchant_name, 0) + (c.captured_minor or 0)
+            since[c.merchant_name] = min(since.get(c.merchant_name, c.created), c.created)
+        begin = datetime.fromtimestamp(min(since.values()), UTC)
+        listed = list(self.lithic.transactions.list(card_token=card, begin=begin, page_size=100))  # every page
+        others = {
+            i
             for r in receipts
-            if (r.get("outcome") or {}).get("status") == "settled"
-            and (r.get("railDetail") or {}).get("cardId") == card
-            and (r.get("railDetail") or {}).get("merchantName") == merchant
-            and r.get("railReference") != settled["railReference"]
-        ]
-        begin = datetime.fromtimestamp(mine.created, UTC)
-        found, left = [], mine.captured_minor or 0
-        listed = self.lithic.transactions.list(card_token=card, begin=begin, page_size=100).data
-        theirs = {r["railReference"] for r in later}  # their purchases are in this one list: none fetched apart
-        times = (_epoch(_get(t, "created")) for t in listed if _get(t, "token") in theirs)
-        until = min((at for at in times if at > mine.created), default=None)
+            if (r.get("outcome") or {}).get("status") == "settled" and (r.get("railDetail") or {}).get("cardId") == card
+            for i in _charges(r)
+        } - set(ids)
+        until: dict[str | None, int] = {}  # by merchant: the next purchase's first charge there
+        for t in listed:  # the later purchases are in this one list: none fetched apart
+            at, name = _epoch(_get(t, "created")), _descriptor(t)
+            if _get(t, "token") in others and name in since and at > since[name]:
+                until[name] = min(until.get(name, at), at)
+        found = []
         for t in sorted(reversed(listed), key=lambda t: _epoch(_get(t, "created"))):  # oldest first, a tie as made
-            at = _epoch(_get(t, "created"))
-            if _is_purchase(t) or _get(_get(t, "merchant"), "descriptor") != merchant or (until and at >= until):
+            at, name = _epoch(_get(t, "created")), _descriptor(t)
+            if _is_purchase(t) or name not in since or at < since[name] or at >= until.get(name, at + 1):
                 continue
             if _get(t, "status") != "SETTLED":
                 continue
-            minor = min(abs(int(_get(t, "settled_amount") or _get(t, "amount") or 0)), left)
+            minor = min(abs(int(_get(t, "settled_amount") or _get(t, "amount") or 0)), left[name])
             if minor:
                 found.append((_get(t, "token"), minor))
-                left -= minor
+                left[name] -= minor
         return found
 
     def disputes(self, settled: dict) -> list[tuple[str, str, int | None]]:
-        # Lithic refuses page_size with transaction_tokens (400): one transaction's disputes fit a page anyway
-        """Read the disputes (chargebacks) on a settled receipt's charge.
+        """Read the disputes (chargebacks) on a settled receipt's charges.
 
         Args:
             settled: The settled receipt, as a dict.
@@ -372,12 +377,24 @@ class LithicIssuer:
             `(reference, state, minor)` for each dispute. The state is `"open"`, `"won"` or `"lost"` (lost, withdrawn or
             expired).
         """
-        listed = self.lithic.disputes.list(transaction_tokens=[settled["railReference"]]).data
+        # with no page_size, and of at most 50 charges at once: Lithic refuses more (400)
+        ids = _charges(settled)
+        asked = (ids[n : n + 50] for n in range(0, len(ids), 50))
+        listed = [x for some in asked for x in self.lithic.disputes.list(transaction_tokens=some)]
         return [(_get(x, "token"), DISPUTE_STATES.get(_get(x, "status"), "open"), _get(x, "amount")) for x in listed]
 
 
 # Lithic's dispute statuses: CASE_WON, the money comes back; CASE_CLOSED, lost or withdrawn; the rest, open.
 DISPUTE_STATES = {"CASE_WON": "won", "CASE_CLOSED": "lost"}
+
+
+def _charges(settled: dict) -> list[str]:
+    """Return the ids of a settled receipt's charges: every one it names, or the one it settled by."""
+    return charge_ids(settled.get("railDetail") or {})[0] or [settled["railReference"]]
+
+
+def _descriptor(t: Any) -> str | None:
+    return _get(_get(t, "merchant"), "descriptor")
 
 
 def _epoch(value: Any) -> int:

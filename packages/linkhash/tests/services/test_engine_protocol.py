@@ -63,11 +63,40 @@ def test_a_verdict_not_signed_with_a_key_the_engine_publishes_is_refused(engine,
         put(client)
 
 
-def test_a_verdict_relabelled_on_the_way_is_refused(engine, tmp_path):
-    client = Engine(instance_at(engine, tmp_path))
-    engine.relabelled = "acme/other"
-    with pytest.raises(PolicyServiceError, match="policyId"):
-        put(client)
+@pytest.mark.parametrize(
+    "member, claim, other",
+    [
+        ("kind", "kind", "allow"),
+        ("decisionId", "decisionId", "dec_other"),
+        ("policyMode", "policyMode", "shadow"),
+        ("policyId", "policyId", "acme/other"),
+        ("policyVersion", "policyVer", 99),
+    ],
+)
+def test_a_refusal_relabelled_on_the_way_is_refused(engine, tmp_path, member, claim, other):
+    """The answer beside the signed token is unsigned. Catches any of its members taken as it says when the token says
+    otherwise: a refusal read as "allow" first of all."""
+    real = http_sender(engine.url, 5.0)
+
+    def relabelling(method, path, body, headers):
+        status, answer = real(method, path, body, headers)
+        return status, {**answer, member: other} if path == "/v1/evaluate" else answer
+
+    engine.refuse = "over_the_cap"
+    assert put(Engine(instance_at(engine, tmp_path)))[0]["kind"] == "deny"  # as the engine answers it
+    on_the_way = Instance(
+        engine.url, key_file=tmp_path / "other.json", enrollment_token=engine.token(), send=relabelling
+    )
+    with pytest.raises(PolicyServiceError, match=f"the decision token's {claim} isn't this action's"):
+        put(Engine(on_the_way))
+
+
+def test_a_verdict_given_to_another_instance_is_refused(engine, tmp_path):
+    """Catches one agent's approval, signed by the engine and for the same action, taken by another agent."""
+    answer, claims = put(Engine(instance_at(engine, tmp_path)))
+    other = Engine(instance_at(engine, tmp_path, "other.json"))
+    with pytest.raises(PolicyServiceError, match="instanceFp"):
+        other.check(answer, claims["actionHash"])
 
 
 def test_a_verdict_for_another_domain_or_action_is_refused(engine, tmp_path):
@@ -91,13 +120,48 @@ def test_a_verdict_whose_token_ran_out_is_refused(engine, tmp_path):
         client.check({**answer, "token": token}, claims["actionHash"])
 
 
-def test_a_replaced_key_is_read_again_and_a_retired_one_checks_no_fresh_verdict(engine, tmp_path):
+@pytest.mark.parametrize("seconds_ago", [0, 60, None])
+def test_a_verdict_ends_when_its_token_says_give_or_take_ten_seconds(engine, tmp_path, seconds_ago):
+    """Two clocks may differ by a few seconds, so a token that ended this second still counts. Catches a wider margin,
+    which takes an approval a minute after its end, and a token that names no end taken as one that never ends."""
+    client = Engine(instance_at(engine, tmp_path))
+    answer, claims = put(client)
+    ends = {k: v for k, v in claims.items() if k != "exp"}
+    if seconds_ago is not None:
+        ends["exp"] = int(time.time()) - seconds_ago
+    answer = {**answer, "token": engine.signed(ends)}
+    if seconds_ago == 0:
+        assert client.check(answer, claims["actionHash"]) == ends
+        return
+    with pytest.raises(PolicyServiceError, match="expired"):
+        client.check(answer, claims["actionHash"])
+
+
+def test_a_replaced_key_is_read_again_and_stays_in_the_history(engine, tmp_path):
     client = Engine(instance_at(engine, tmp_path))
     put(client)
     engine.replace_decisions_key()
     _, claims = put(client, key="k2")  # signed with a key it hadn't read: it reads them again
     history = client.decision_keys()
     assert [k.active for k in history.history] == [False, True] and claims["iss"] in {k.kid for k in history.history}
+
+
+@pytest.mark.parametrize("read_before", [False, True])
+def test_a_retired_key_checks_no_fresh_verdict(engine, tmp_path, read_before):
+    """The engine still publishes a key it retired, for the receipts signed with it. Catches a verdict signed with one
+    accepted for a new payment: by a client that reads the keys for the first time, or by one that read them while the
+    key was active, and again when a verdict was signed with the next."""
+    client = Engine(instance_at(engine, tmp_path))
+    answer, claims = put(client)
+    lasting = {**answer, "token": engine.signed({**claims, "exp": claims["exp"] + 3600})}  # by the key now active
+    client.check(lasting, claims["actionHash"])
+    engine.replace_decisions_key()
+    if read_before:
+        put(client, key="k2")  # signed with the new key, which it hadn't read
+    else:
+        client = Engine(Instance(engine.url, key_file=tmp_path / "instance.json"))
+    with pytest.raises(PolicyServiceError, match="signed by a key the engine doesn't publish"):
+        client.check(lasting, claims["actionHash"])
 
 
 def test_an_engine_that_can_t_answer_is_unavailable_and_a_wrong_integration_is_an_error(engine, tmp_path):
@@ -126,6 +190,19 @@ def test_an_awaited_verdict_is_the_same(engine, tmp_path):
         client.aevaluate(capability="research-tool", action=ACTION, action_hash=hashed, idempotency_key="k1")
     )
     assert answer["kind"] == "allow" and claims["actionHash"] == hashed
+
+
+def test_a_dry_run_awaited_or_not_is_asked_as_one_and_counts_nothing(engine, tmp_path):
+    """Catches a quote sent as a real action, which the engine counts against the caps."""
+    client = Engine(instance_at(engine, tmp_path))
+    put(client, dry_run=True)
+    hashed = sha256_hex_prefixed(canonicalize(ACTION))
+    asyncio.run(
+        client.aevaluate(
+            capability="research-tool", action=ACTION, action_hash=hashed, idempotency_key="k2", dry_run=True
+        )
+    )
+    assert [body["dryRun"] for body in engine.evaluated] == [True, True] and engine.approved == []
 
 
 def test_an_ask_is_waited_on_until_a_person_answers(engine, tmp_path):
@@ -163,6 +240,15 @@ def test_waiting_for_an_answer_takes_no_longer_than_asked_when_the_engine_holds_
     began = time.monotonic()
     assert wait_for_answer(instance, answer["approval"]["askId"], timeout=1) == "waiting"
     assert time.monotonic() - began < 4
+
+
+@pytest.mark.parametrize("about", ["ask_1\n", "ask_1/../me", "", "a" * 129, None])
+def test_an_ask_s_id_is_exactly_an_id(engine, tmp_path, about):
+    """Catches an id with more in it, a line's end included, asked of the engine as part of an address."""
+    instance = instance_at(engine, tmp_path)
+    with pytest.raises(IntegrationError, match="isn't an ask"):
+        asked(instance, about)
+    assert engine.received == []
 
 
 def test_an_ask_that_isn_t_this_agent_s_is_an_error(engine, tmp_path):

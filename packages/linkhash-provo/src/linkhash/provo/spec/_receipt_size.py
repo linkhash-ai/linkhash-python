@@ -8,6 +8,7 @@ show it later, and anyone can hash it again to check it.
 import hashlib
 
 from linkhash.core.canonical import canonicalize
+from linkhash.core.chain import UNSEALED
 from linkhash.core.errors import LinkHashError
 
 MAX_CANONICAL_BYTES = 64 * 1024
@@ -18,6 +19,15 @@ OMITTED = "receipt_size_limit"
 
 class ReceiptTooLarge(LinkHashError, ValueError):
     """Raised when a receipt is over 64 KiB in canonical form even with its rail detail behind its hash."""
+
+
+def problem(receipt: dict) -> str | None:
+    """Return why a receipt is over the limit, or None.
+
+    What others added beside it since it was signed, such as a vault's countersignature, isn't counted."""
+    if len(canonicalize({k: v for k, v in receipt.items() if k not in UNSEALED})) <= MAX_CANONICAL_BYTES:
+        return None
+    return "malformed receipt: over 64 KiB in canonical form (PRF §3.1)"
 
 
 def reference(detail: dict) -> dict:

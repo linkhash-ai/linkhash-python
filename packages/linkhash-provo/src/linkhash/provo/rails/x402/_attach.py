@@ -12,16 +12,17 @@ from typing import TYPE_CHECKING, Any, cast, overload
 
 from linkhash.core.times import now_rfc3339
 
-from ..._adapters._channel_in_flight import refuse
-from ..._adapters._http import paying_client
-from ..._adapters._policy import attached
-from ..._adapters._reply import http_reply
-from ..._adapters.block._deciding import aauthorize, adeciding, authorize, decide, deciding, local_decision
-from ..._adapters.block._errors import NO_BLOCK, ONE_ATTEMPT
-from ..._adapters.block._refusing import refusal, refused_before
-from ..._adapters.block._state import _state
-from ..._adapters.picking._marks import mark
-from ..._adapters.vault._checks import checking
+from ..._internal._channel_in_flight import refuse
+from ..._internal._http import paying_client
+from ..._internal._policy import attached
+from ..._internal._reply import http_reply
+from ..._internal.block._deciding import aauthorize, adeciding, authorize, decide, deciding, local_decision
+from ..._internal.block._errors import NO_BLOCK, ONE_ATTEMPT
+from ..._internal.block._refusing import refusal, refused_before
+from ..._internal.block._state import _state
+from ..._internal.picking._marks import mark
+from ..._internal.vault._checks import checking
+from ...spec.models import UNREADABLE_PRICE, holdable
 from ...spec.outcome import ErrorCode
 from . import _batch, _payment_id
 from ._common import _atomic, _from_settle, log
@@ -49,9 +50,9 @@ if TYPE_CHECKING:
         PaymentResponseContext,
     )
 
-    from ..._adapters._policy import Policies
-    from ..._adapters.block._block_state import BlockState
-    from ..._adapters.vault._vault import Vault
+    from ..._internal._policy import Policies
+    from ..._internal.block._block_state import BlockState
+    from ..._internal.vault._vault import Vault
     from ._common import HttpResponse, Requirements
 
 _ATTACHED = "_provo_attached"  # on the x402 client: its hooks are Provo's already
@@ -124,7 +125,7 @@ def attach(
         The `requests.Session` or `httpx.AsyncClient` to pay through.
 
     Raises:
-        TypeError: `client` isn't an x402 client, or `session` or `http_options` can't be used.
+        TypeError: `client` isn't an x402 client, `session` or `http_options` can't be used, or `vault` isn't a vault.
         ValueError: The client is already attached.
     """
     from x402 import x402Client, x402ClientSync
@@ -159,7 +160,7 @@ def _attach_requests(
     import requests
     from x402.http.clients.requests import x402HTTPAdapter
 
-    from ..._adapters._replay import requests_adapter
+    from ..._internal._replay import requests_adapter
 
     session = session if session is not None else requests.Session()
     if not isinstance(session, requests.Session):
@@ -352,6 +353,9 @@ class _Attachment(_Receipts):
             if offer["decimals"] is None:  # can't read the amount: don't pay what can't be recorded
                 state.aborted = "unknown token decimals (declare it in assets=)"
                 return AbortResult(reason="provo: unknown token decimals")
+            if holdable(offer["amount"]) is None:
+                state.aborted = UNREADABLE_PRICE
+                return AbortResult(reason=f"provo: {UNREADABLE_PRICE}")
             host = urllib.parse.urlsplit(str(state.resource_url or state.url or "")).hostname
             state.payee_name = host
             if refuse(state, req) is not None:  # a named channel that can't pay these terms: nothing is signed
@@ -409,12 +413,12 @@ class _Attachment(_Receipts):
 
     def _sent(self, state: BlockState, req: Requirements | None, payload: PaymentPayload | PaymentPayloadV1) -> None:
         """Record what the receipt and a later lookup need of a payment that is checked and about to be sent."""
-        if req is not None and req.scheme == _batch.SCHEME:
-            return None  # a batch payment's were kept as it was read (_batch)
         try:
             state.sent, state.submitted_at = True, now_rfc3339()
             # no requirements (no before-payment hook ran) raises here as it did, and is logged
-            state.lookup = {"amountAtomic": str(_atomic(cast("Requirements", req))), **lookup_data(payload)}
+            state.lookup = {"amountAtomic": str(_atomic(cast("Requirements", req)))}
+            if state.batch is None:  # a batch payment is looked up by its channel, which its receipts name
+                state.lookup.update(lookup_data(payload))
         except Exception:
             log.exception("after-payment hook failed (payment continues)")
         return None
@@ -492,8 +496,6 @@ class _Attachment(_Receipts):
                 state.deposit_channel = found["channelId"]
             if (yield from self._decide_deposit(state, req, found["deposit"])):  # or decided before a vault signed
                 raise refusal(state)
-        state.sent, state.submitted_at = True, now_rfc3339()
-        state.lookup = {"amountAtomic": str(_atomic(req))}
 
     def _failed(self, ctx: PaymentCreationFailureContext) -> None:
         """Record that the SDK couldn't create the payment, for example because your signer refused.
@@ -532,6 +534,8 @@ class _Attachment(_Receipts):
             raw = resp.headers.get("X-PAYMENT-RESPONSE") or resp.headers.get("PAYMENT-RESPONSE")
             if raw:
                 state.settle = _from_settle(json.loads(base64.b64decode(raw)))
+                if state.batch is not None:
+                    state.batch["unread"] = True  # the SDK couldn't read it, so it doesn't move its total on
         except Exception:
             log.exception("HTTP reader failed (not raised)")
         return None

@@ -25,11 +25,11 @@ cd linkhash-python/examples/quickstart
 uv run python first_receipt.py
 ```
 
-The first run installs what it needs, which takes a few seconds. It then pays the local seller, and prints what it bought and the receipt's hash:
+The first run installs what it needs, which takes a few seconds. It then pays the local seller, and prints what it bought and your receipt's hash:
 
 ```text
 Lisbon: sunny, 24°C (made up)
-settled sha256:1d9c…  (your receipt's hash)
+settled sha256:1d9c…
 ```
 
 Run it a second time, and the new receipt links to the first. Then check both receipts with only the public key:
@@ -110,7 +110,7 @@ p = provo.pay(url, idempotency_key=f"quickstart-{len(saved) + 1}", prev_hash=las
 with receipts.open("a") as f:  # every receipt the call made, paid or not
     for r in p.receipts:
         f.write(json.dumps(r.to_dict()) + "\n")
-p.raise_for_status()  # it failed: PaymentNotSettled, and p.receipt.error says why
+p.raise_for_status()  # PaymentNotSettled: p.receipt.status says failed or unknown, p.receipt.error what to do
 assert p.receipt is not None  # its seller asks to be paid, so the payment made one
 print(p.response.json()["forecast"])
 print(p.receipt.status, p.receipt.receipt_hash)
@@ -160,7 +160,7 @@ pip install "ap2 @ git+https://github.com/google-agentic-commerce/AP2@e1ea56db72
 
 **x402's extras:**
 
-- **`httpx` and `requests`, both.** `pay()` and `apay()` pay through x402's async client, which uses httpx. So does batch settlement's `refund()`. The client `setup()` hands you for your own calls, `rails.x402`, is the sync one, which uses requests.
+- **`httpx` and `requests`, both.** `pay()`, `apay()` and their quotes go through x402's async client, which uses httpx. So does batch settlement's `refund()`. The client `setup()` hands you for your own calls, `rails.x402`, is the sync one, which uses requests.
 - **The networks you pay on:** `evm`, `svm` for Solana, or `tvm` for TON.
 - **`extensions`.** With it, a seller that asks for x402's payment identifier gets your idempotency key as the payment's id ([Your idempotency keys](your-chain.md#your-idempotency-keys)).
 - **Leave out x402's `mcp` and `all` extras if you also pay UCP over MCP.** They need an MCP SDK older than 2.0 (`mcp<2`, the x402 SDK's rule), and UCP's MCP binding is tested on 2.3.0.
@@ -194,7 +194,7 @@ Line by line:
 - **`x402.max_amount_per_payment`:** the x402 SDK's own cap per payment, in dollars, on the tokens it knows. When you write none, the SDK's default is `"$1"`. `false` turns the cap off.
 - **`x402.networks`:** each network you pay on, with its payer's key and its CAIP-2 id. CAIP-2 is the standard chain id format: `eip155` is EVM, `solana` is Solana, and `tvm` is TON. Here it is Base Sepolia. Several networks go in one client, and a seller's 402 says which it takes.
 
-No key is ever written in the config. Each key is named by where it is. Relative paths are read from the config file's folder, or from the current folder for a dict:
+No key is ever written in the config. Each key is named by where it is. A relative path written in the config is read from the config file's folder, or from the current folder for a dict. One that an environment variable holds is read from the current folder:
 
 | Where the key is | In the config |
 |---|---|
@@ -271,7 +271,7 @@ True
 - **What it checks.** `setup()` checks every field against the schema when it reads the config.
   - An unknown or missing field, a key it can't read, or a network it can't pay on raises `ValueError`. The error names the field by its path, such as `x402.networks[0].payer_key`, and where it looked, never the key.
   - Amounts are strings (`"$1"`), never JSON numbers.
-  - A rail whose SDK isn't installed raises `ImportError`, saying what to install.
+  - A rail whose SDK isn't installed raises `ImportError`, saying what to install. UCP's MCP SDK is the exception: it is asked for at the first checkout over MCP.
 - **What's set up.** `rails.list_rails()` names each rail Provo knows, `configured` or `unconfigured`, with the networks it pays on.
 
 **Every field, and `setup()`'s own arguments,** such as a signer of yours, a vault, request signatures or your own MCP client, are in the [Reference](reference.md#the-config-every-field).
@@ -280,9 +280,9 @@ True
 
 - **The sync client is made once.** x402's sync client is `rails.x402`, a `requests.Session`. It is made once and kept, and you can use it for `payment()` blocks of your own too.
 - **The async client is made for each call.** x402's async client needs x402's `httpx` extra. It is made for each `await provo.apay(…)` or `await provo.aquote(…)` call, in that call's event loop, and closed when the call ends.
-- **`provo.pay(…)` uses an async client too.** With these rails, the sync `provo.pay(…)` runs `apay()` to completion, so each payment gets an async client of its own. `rails.x402` is only for your own blocks. A sync app can also run each payment in its own `asyncio.run(...)`.
+- **`provo.pay(…)` and `provo.quote(…)` use async clients too.** With these rails, each call makes its own and runs them to completion, for MPP as for x402. Only a card has no async client. `rails.x402` is only for your own blocks. A sync app can also run each payment in its own `asyncio.run(...)`.
 - **Connections to the seller.** Each such call opens its own connections to the seller. To keep them open between calls, pass `setup(…, connections=…)`. That is a `provo.SellerConnections` of yours, whose `lent()` gives each call's client an httpx transport. The library keeps no pool.
-- **What `apay()` awaits.** For x402 and MPP charges, `apay()` awaits your receipt signer and receipt store when they have async methods, so the event loop keeps running meanwhile. It also awaits a policy engine and a vault given by their address. Checkouts await them too.
+- **What `apay()` awaits.** For x402 and MPP charges, `apay()` awaits your receipt signer and receipt store when they have async methods, so the event loop keeps running meanwhile. It also awaits a policy engine given by its address, and for x402 a vault. An MPP payment waits for a vault on the loop, except by its Stripe method. Checkouts await the policy engine too.
 
 What each rail takes is in [the rails](rails/README.md).
 
@@ -296,7 +296,7 @@ The rails' policy decides each payment, as it always does ([Several policies, an
 
 | You pay | The call | In depth |
 |---|---|---|
-| A URL that answers 402 (x402, MPP) | `pay(url, rails=rails, …)`; MPP's clients are async: `await apay(…)` | [Pay through x402](rails/x402.md#pay-through-x402), [MPP](rails/mpp.md) |
+| A URL that answers 402 (x402, MPP) | `pay(url, rails=rails, …)`, or `await apay(…)` | [Pay through x402](rails/x402.md#pay-through-x402), [MPP](rails/mpp.md) |
 | A checkout (UCP, ACP) | `pay(url, rails=rails, options=provo.ucp(cart=…), …)`; ACP's: `provo.acp(cart=…, merchant=…)` | [ACP](rails/acp.md), [UCP](rails/ucp.md) |
 | A card, at any merchant | `pay(url, rails=rails, options=provo.card(card_id, charge=…), …)` | [Cards](rails/cards.md) |
 | A payment channel | x402's batch settlement: `pay(url, rails=rails, …)`, its network set up with `batch_settlement`; an MPP session: `await apay(url, rails=[session], …)`, with `session = rails.session()` | [Payment channels](channels.md) |
@@ -339,7 +339,7 @@ settled 200
 - `q.payable` says whether `pay(q)` will pay them.
 - `q.alternatives` holds a quote for every other option.
 
-Then `pay(q)` signs exactly the terms quoted, without asking the seller again. The policy your rails were set up with decides again at that moment:
+Then `pay(q)` signs exactly the terms quoted, without asking the seller again (a UCP or ACP checkout is read again first, then paid). The policy your rails were set up with decides again at that moment:
 
 <!-- example:basics-quote -->
 ```python
@@ -364,13 +364,14 @@ A quote holds nothing, and your limits decide again when you pay.
 
 - **An offer your policy refuses** keeps the status `offered`, with `q.verdict` saying `deny` and `q.payable` false.
 - **A seller that can't be reached** is `unavailable`, and `q.error` says why.
-- **A quote that can't be paid** is refused by `pay(q)` with `provo.QuoteNotPayable`. If the seller no longer takes its terms, because they expired for example, the receipt says so.
+- **A quote that can't be paid,** or that has expired, is refused by `pay(q)` with `provo.QuoteNotPayable`. Nothing is sent, and there is no receipt. If the seller itself no longer takes its terms, the receipt says so.
 - **The quoted price is the payment's own ceiling.** A checkout whose total rose since the quote isn't paid. Its receipt is `failed` · `price_exceeded`, and `pay(q)` raises `provo.PriceExceeded`, a kind of `PolicyBlocked`, before your policy is asked.
 
 **Your options, in your order.** `options=` lists what you may pay with: `"x402"`, `"mpp"`, `provo.ucp(…)`, `provo.acp(…)` or `provo.card(…)`. `pay()` tries them in the order given, with no quote first, since passing them is your decision. Each try is a `payment()` block of its own. All of them are under your one idempotency key and linked in one chain, until one pays:
 
 - **The merchant doesn't take an option.** Its 402 doesn't name the rail, your client can't pay the terms it asks, the business opens no checkout, or its payment provider can't take the credential your step makes. This is only logged, with no receipt, and `pay()` tries the next option.
 - **Your policy or the user's mandate refuses it, or it is declined with nothing moved.** That try gets its receipt, `policy_blocked` or `failed`, and `pay()` tries the next option.
+- **Your policy asks for a person's approval.** `pay()` stops there and raises `provo.ApprovalRequired`, whichever option it was. It doesn't try the next one.
 - **`pay()` stops at the first option that pays.** It also stops at one that is pending as you asked, such as a card kept open. It stops whenever money may have moved: `pending`, `settlement_unknown`, or MPP's push-mode refusal, the one `failed` that moved money. And it stops when the merchant doesn't answer at all, since the next option would go to it as well.
 - **So under one key,** `verify` sees at most one `settled` receipt, and the rest refused or failed. It refuses a key settled twice.
 - **The result.** `p` is the last try, and `p.receipts` holds every receipt the call made. If the last try was refused, `pay()` raises `PolicyBlocked` with all the receipts on `e.payment`. If the merchant takes none of your options, `pay()` raises `provo.NoRailOffered`, naming each option and why, with no receipt.
@@ -383,17 +384,17 @@ Inside one option, Provo chooses what the protocol leaves open, and each rail's 
 
 | | What it is |
 |---|---|
-| `p.receipt` | The signed receipt: save it, paid or not. `p.receipt.status` says what happened (`settled`, `failed`, `settlement_unknown`, …), `p.receipt.error` says why (POV's `code`, `retryAction` and `message`), and `p.receipt.outcome`, a dict, holds all of it. It is `None` when the URL asked for no payment, or when the seller couldn't be reached. Then nothing was asked to be paid, so nothing was decided or signed, and `p.error` says why |
-| `p.ok`, `p.raise_for_status()` | `p.ok` is true when the payment didn't fail. It paid, it is pending as asked (like a channel's voucher), or the seller asked for no payment, in which case there is no receipt. A seller that can't be reached isn't ok: there is no receipt, and `p.error` is set. `raise_for_status()` raises `provo.PaymentNotSettled` when the payment failed, with the payment on it. With no receipt, it raises the error that ended the request, as it is. Otherwise it returns `p` |
+| `p.receipt` | The signed receipt: save it, paid or not. `p.receipt.status` says what happened (`settled`, `failed`, `settlement_unknown`, …), `p.receipt.error` says why (POV's `code`, `retryAction` and `message`), and `p.receipt.outcome`, a dict, holds all of it. It is `None` when the URL asked for no payment, or when the seller couldn't be reached. Then nothing was asked to be paid, so nothing was decided or signed. `p.error` says why the seller couldn't be reached, and is `None` when it asked for no payment |
+| `p.ok`, `p.raise_for_status()` | `p.ok` is true when the payment didn't fail and isn't `settlement_unknown`. It paid, it is pending as asked (like a channel's voucher), or the seller asked for no payment, in which case there is no receipt. A seller that can't be reached isn't ok: there is no receipt, and `p.error` is set. `raise_for_status()` raises `provo.PaymentNotSettled`, with the payment on it, when the payment failed, or may have been made (`settlement_unknown`: resolve that one, never pay it again). With no receipt, it raises the error that ended the request, as it is. Otherwise it returns `p` |
 | `p.response` | The reply, a `provo.Reply` on every rail. `status_code`, `headers`, `text` and `json()` read it the same way whichever client gave it: the seller's reply, a checkout's (also as `p.checkout`), or for a card, your charge step's answer. `raw` is that client's own object. With no reply, because an error ended the request first, `raw` is `None` and `json()` says so. In a `payment()` block of your own, the rail you paid through fills it in. A card's reply isn't seen, so set it yourself |
 | `p.error` | What ended the request instead: a lost reply, the rail's refusal, or a seller that couldn't be reached. `None` when nothing did |
-| raises | A refusal before anything is signed, on the last option tried, raises `provo.PolicyBlocked` or `provo.ApprovalRequired`, with the payment and every receipt of the call on `e.payment`. `PolicyBlocked` covers your policy, the user's mandate (as `MandateViolation`), and the rail's own cap, such as the x402 SDK's spend controls or pympp's `max_amount`. A merchant that takes none of your options raises `provo.NoRailOffered`, with no receipt. A mistyped argument, or an option whose rail isn't set up here, raises `TypeError` or `ValueError` before anything is sent |
+| raises | A refusal before anything is sent, on the last option tried, raises `provo.PolicyBlocked`. A policy that asks for a person's approval raises `provo.ApprovalRequired` at once, on any option. Each has the payment and every receipt of the call on `e.payment`. `PolicyBlocked` covers your policy, the user's mandate (as `MandateViolation`), and the rail's own cap, such as the x402 SDK's spend controls or pympp's `max_amount`. A merchant that takes none of your options raises `provo.NoRailOffered`, with no receipt. A mistyped argument, or an option whose rail isn't set up here, raises `TypeError` or `ValueError` before anything is sent. So does a card given to `apay()`, or a client you attached of the wrong kind: async for `pay()`, sync for `apay()`. Any other error that ends the call after an option was tried has the receipts made so far on `e.payment`: save them |
 
 ## Your limits, and the user's mandate
 
 Make a **policy** once: the limits on what the agent may pay. Give it to `setup()` as `policy=`, or give a list of policies, which decide in that order.
 
-- The policy decides every payment made through those rails, on every rail, before anything is signed.
+- The policy decides every payment made through those rails, on every rail, before anything is sent.
 - Each limit is in one currency.
 - It also holds what payments running at once may charge, so together they can't overspend it ([Your own limits](limits.md)).
 

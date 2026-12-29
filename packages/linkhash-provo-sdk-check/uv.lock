@@ -1329,7 +1329,7 @@ wheels = [
 
 [[package]]
 name = "linkhash"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "../linkhash" }
 dependencies = [
     { name = "cryptography" },
@@ -1352,7 +1352,7 @@ dev = [
 
 [[package]]
 name = "linkhash-provo"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "../linkhash-provo" }
 dependencies = [
     { name = "cryptography" },
@@ -1383,7 +1383,7 @@ x402 = [{ name = "x402", extras = ["httpx", "requests", "evm", "svm", "tvm", "ex
 
 [[package]]
 name = "linkhash-provo-sdk-check"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "." }
 default-groups = ["dev", "sdks"]
 dependencies = [

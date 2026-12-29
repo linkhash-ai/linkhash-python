@@ -8,6 +8,7 @@ settlement the seller makes on its own. The node answers what pympp's client ask
 (eth_chainId, eth_gasPrice, eth_estimateGas), and what resolve_session asks (eth_blockNumber,
 eth_getTransactionReceipt, eth_getLogs), with the escrow's events as the seller made them."""
 
+import base64
 import json
 import os
 import threading
@@ -18,7 +19,7 @@ from mpp import Challenge, Credential
 from mpp.methods.tempo.session._chain import parse_credential_transaction, parse_open_call, parse_top_up_call
 from mpp.methods.tempo.session._protocol import create_session_receipt, serialize_session_receipt
 
-from linkhash.provo.rails.mpp import _escrow
+from support.channel_contracts import ESCROW, ESCROW_EVENTS, topic
 from support.servers import Served
 
 PATH_USD = "0x20c0000000000000000000000000000000000000"  # 6 decimals
@@ -32,6 +33,7 @@ class TempoNode(Served):
 
     def __init__(self):
         self.block, self.logs, self.receipts, self.lock = 100, [], {}, threading.Lock()
+        self.chain = CHAIN  # the chain it says it is on
         self.no_latest_block = False  # a node that answers eth_blockNumber with null, as one behind may
         node = self
 
@@ -58,7 +60,7 @@ class TempoNode(Served):
             if method == "eth_blockNumber" and self.no_latest_block:
                 return None
             if method == "eth_chainId":
-                return hex(CHAIN)
+                return hex(self.chain)
             if method == "eth_gasPrice":
                 return hex(1)
             if method == "eth_estimateGas":
@@ -83,14 +85,14 @@ class TempoNode(Served):
 
     def emit(self, name: str, tx: str, **args) -> None:
         """A transaction mined in a new block, with one escrow event."""
-        _, fields = _escrow.EVENTS[name]
+        signature, fields = ESCROW_EVENTS[name]
         indexed = [_word(t, args[f]) for f, t, i in fields if i]
         data = encode([t for _, t, i in fields if not i], [_value(t, args[f]) for f, t, i in fields if not i])
         with self.lock:
             self.block += 1
             entry = {
-                "address": _escrow.PRECOMPILE,
-                "topics": [_escrow.topic(name), *indexed],
+                "address": ESCROW,
+                "topics": [topic(signature), *indexed],
                 "data": "0x" + data.hex(),
                 "blockNumber": hex(self.block),
                 "transactionHash": tx,
@@ -116,11 +118,20 @@ def _word(kind, v) -> str:
 
 class SessionSeller(Served):
     """A seller paid through sessions: one price per request, a suggested deposit, the channel's books, and the
-    ways it can answer a paid request: ok | problem | error | lost."""
+    ways it can answer a paid request: ok | problem | error | lost (it never reached the seller) | unheard (the seller
+    took it, a deposit into escrow too, but no reply came) | reopened (the seller opened the channel, then asked again
+    with a 402 whose snapshot names it)."""
 
     def __init__(self, node: TempoNode, *, price="10000", suggested="50000"):
         self.node, self.price, self.suggested = node, price, suggested
+        self.says: dict | None = None  # members its session receipt has instead
+        self.on_stale = lambda: None  # called as it does
+        self.stale = 0  # how many paid requests it refuses with a fresh challenge first
+        self.recipient, self.currency, self.chain = SELLER, PATH_USD, CHAIN  # whom its challenges pay, in what, where
+        self.claims: int | None = None  # the accepted total its challenges say an open channel is at; None: they don't
         self.mode, self.channels, self.served = "ok", {}, 0
+        self.closes_with = 204  # what it answers a close with; any other status refuses it, and settles nothing
+        self.closes: list[int] = []  # the total each close it was sent is signed for
         # mode "problem": the status and the problem type it answers (after paymentauth.org's /problems/)
         self.problem_with = (402, "verification-failed")
         s = self
@@ -144,35 +155,48 @@ class SessionSeller(Served):
 
     def _challenge(self):
         return Challenge.create(
-            secret_key="stub-secret",
+            secret_key=f"stale{self.stale}",
             realm="127.0.0.1",
             method="tempo",
             intent="session",
             request={
                 "amount": self.price,
-                "currency": PATH_USD,
-                "recipient": SELLER,
+                "currency": self.currency,
+                "recipient": self.recipient,
                 "unitType": "request",
                 "suggestedDeposit": self.suggested,
-                "methodDetails": {"chainId": CHAIN, "sessionProtocol": "v2"},
+                "methodDetails": {"chainId": self.chain, "sessionProtocol": "v2", **self._snapshot()},
             },
             expires="2099-01-01T00:00:00Z",
         )
 
+    def _snapshot(self) -> dict:
+        """What the seller says of its latest channel, as pympp's server does for a payer to resume it."""
+        if self.claims is None or not self.channels:
+            return {}
+        channel, book = list(self.channels.items())[-1]
+        said = {"channelId": channel, "descriptor": book["descriptor"], "deposit": str(book["deposit"])}
+        totals = {"acceptedCumulative": str(self.claims), "requiredCumulative": str(self.claims), "spent": "0"}
+        return {"sessionSnapshot": said | totals}
+
+    def _ask(self, h):
+        h.send_response(402)
+        h.send_header("WWW-Authenticate", self._challenge().to_www_authenticate("127.0.0.1"))
+        h.send_header("Content-Length", "0")
+        h.end_headers()
+
     def _serve(self, h):
         auth = h.headers.get("Authorization") or ""
+        if self.stale and auth.startswith("Payment "):
+            self.stale, auth = self.stale - 1, ""
+            self.on_stale()
         if not auth.startswith("Payment "):
-            c = self._challenge()
-            h.send_response(402)
-            h.send_header("WWW-Authenticate", c.to_www_authenticate("127.0.0.1"))
-            h.send_header("Content-Length", "0")
-            h.end_headers()
-            return
+            return self._ask(h)
         credential = Credential.from_authorization(auth)
         p = credential.payload
         channel = p["channelId"].lower()
         action = p["action"]
-        if action in ("open", "voucher") and self.mode != "ok":
+        if action in ("open", "voucher") and self.mode in ("lost", "problem", "error"):
             if self.mode == "lost":
                 h.close_connection = True
                 return
@@ -181,10 +205,16 @@ class SessionSeller(Served):
             return _problem(h, 500, "internal-payment-error", "settlement crashed")
         tx = None
         if action == "open":
-            parsed = parse_credential_transaction(p["transaction"], escrow_contract=_escrow.PRECOMPILE, label="open")
+            parsed = parse_credential_transaction(p["transaction"], escrow_contract=ESCROW, label="open")
             deposit = parse_open_call("0x" + parsed.management_call[2].hex()).deposit
             tx = "0x" + os.urandom(32).hex()
-            self.channels[channel] = {"deposit": deposit, "accepted": 0, "spent": 0, "settled": 0}
+            self.channels[channel] = {
+                "deposit": deposit,
+                "accepted": 0,
+                "spent": 0,
+                "settled": 0,
+                "descriptor": p["descriptor"],
+            }
             self.node.emit(
                 "ChannelOpened",
                 tx,
@@ -200,7 +230,7 @@ class SessionSeller(Served):
             )
         c = self.channels[channel]
         if action == "topUp":
-            parsed = parse_credential_transaction(p["transaction"], escrow_contract=_escrow.PRECOMPILE, label="topUp")
+            parsed = parse_credential_transaction(p["transaction"], escrow_contract=ESCROW, label="topUp")
             added = parse_top_up_call("0x" + parsed.management_call[2].hex())[1]
             c["deposit"] += added
             tx = "0x" + os.urandom(32).hex()
@@ -218,7 +248,16 @@ class SessionSeller(Served):
             assert c["accepted"] < cumulative <= c["deposit"], "the voucher must raise the total, within the deposit"
             c["accepted"], c["spent"] = cumulative, c["spent"] + int(self.price)
             self.served += 1
+        if self.mode == "unheard":
+            h.close_connection = True
+            return
+        if self.mode == "reopened" and action == "open":
+            self.claims = c["accepted"]
+            return self._ask(h)
         if action == "close":
+            self.closes.append(int(p["cumulativeAmount"]))
+            if self.closes_with != 204:
+                return _problem(h, self.closes_with, "internal-payment-error", "the close wasn't settled")
             total = max(c["spent"], c["settled"])
             tx = "0x" + os.urandom(32).hex()
             self.node.emit(
@@ -230,7 +269,7 @@ class SessionSeller(Served):
                 settledToPayee=total,
                 refundedToPayer=c["deposit"] - total,
             )
-            c.update(settled=total, closed=True)
+            c.update(settled=total, closed=True, signed=int(p["cumulativeAmount"]))  # signed: what the close pays up to
         receipt = create_session_receipt(
             challenge_id=credential.challenge.id,
             channel_id=p["channelId"],
@@ -238,9 +277,13 @@ class SessionSeller(Served):
             spent=c["spent"],
             tx_hash=tx,
         )
+        said = serialize_session_receipt(receipt)
+        if self.says is not None:
+            fields = {**json.loads(base64.urlsafe_b64decode(said + "==")), **self.says}
+            said = base64.urlsafe_b64encode(json.dumps(fields).encode()).decode().rstrip("=")
         body = b"" if action in ("topUp", "close") else b'{"route": "ok"}'
         h.send_response(204 if action == "close" else 200)
-        h.send_header("Payment-Receipt", serialize_session_receipt(receipt))
+        h.send_header("Payment-Receipt", said)
         h.send_header("Content-Length", str(len(body)))
         h.end_headers()
         h.wfile.write(body)
@@ -283,16 +326,25 @@ def _problem(h, status, slug, detail):
     h.wfile.write(body.encode())
 
 
-def manager(transport, node: TempoNode, *, max_deposit="1", top_up_amount=None):
-    """pympp's own session manager, paying with the offline payer key, its chain the stand-in node."""
+def manager(transport, node: TempoNode, *, max_deposit="1", top_up_amount=None, any_chain=False):
+    """pympp's own session manager, paying with the offline payer key, its chain the stand-in node. any_chain: it is
+    given no node's address, so it pays on whichever chain a challenge names; the stand-in answers for the public node
+    pympp asks there."""
+    import httpx
     from mpp.methods.tempo import TempoAccount
     from mpp.methods.tempo import client as tempo
+
+    def public_node(request: httpx.Request) -> httpx.Response:
+        ask = json.loads(request.content)
+        result = node._answer(ask["method"], ask.get("params") or [])
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": ask.get("id"), "result": result})
 
     return tempo.session_manager(
         account=TempoAccount.from_key(KEY),
         max_deposit=max_deposit,
         top_up_amount=top_up_amount,
-        rpc_url=node.url,
+        rpc_url=None if any_chain else node.url,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(public_node)) if any_chain else None,
         transport=transport,
     )
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from ..._adapters.block._receipts import fiat
+from ..._internal.block._receipts import fiat
 from ...spec.models import Money
 from ...spec.outcome import ErrorCode, FinalityClass, Outcome, PendingReason, Stage, Status
 from ._common import CAPTURE_WINDOW, Charge
@@ -43,7 +43,7 @@ def charges_outcome(
         detail["declineReason"] = c.decline_reason
         code = c.decline_code or ErrorCode.COUNTERPARTY_REJECTED
         return Outcome.failed(code, Stage.AUTHORIZE, message=f"declined by the issuer ({c.decline_reason})")
-    detail["authorizationIds"] = ",".join(c.id for c in approved)[:256]  # every one this purchase made
+    detail["authorizationIds"] = ",".join(c.id for c in approved)  # every one this purchase made
     captured = [c for c in approved if c.captured_minor is not None]
     still_open = [c for c in approved if c.captured_minor is None and c.state != "released"]
     if still_open:  # authorized, or closed with no capture listed yet: more may be captured
@@ -54,7 +54,7 @@ def charges_outcome(
         _describe(detail, c)
         total = sum(x.captured_minor or 0 for x in captured)  # each of them has one
         ids = [i for x in captured for i in x.capture_ids]
-        detail.update(captureIds=",".join(ids)[:256] or None, capturedMinor=total)
+        detail.update(captureIds=",".join(ids) or None, capturedMinor=total)
         amount = Money(**fiat(total, c.currency or currency or ""))
         return Outcome.settled(c.id, amount, finality_class=FinalityClass.REVERSIBLE_WINDOW)
     c = approved[-1]  # voided or expired without a capture: nothing moved

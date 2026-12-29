@@ -79,8 +79,8 @@ def test_no_package_carries_a_lock_file_a_cache_coverage_data_or_a_local_environ
 
 
 def test_what_counts_as_local_junk():
-    assert all(_local(f"linkhash-0.1.0/{name}") for name in LOCAL_JUNK)
-    assert not _local("linkhash-0.1.0/src/linkhash/core/coverage.py")
+    assert all(_local(f"linkhash-0.1.1/{name}") for name in LOCAL_JUNK)
+    assert not _local("linkhash-0.1.1/src/linkhash/core/coverage.py")
 
 
 def test_the_packages_carry_the_license_and_no_installed_npm_packages(dist):

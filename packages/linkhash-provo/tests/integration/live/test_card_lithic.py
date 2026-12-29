@@ -54,9 +54,8 @@ def card(lc):
     if os.environ.get("PROVO_LITHIC_CARD"):
         found = lc.cards.retrieve(os.environ["PROVO_LITHIC_CARD"])
     else:
-        found = next(
-            (c for c in lc.cards.list(page_size=100).data if c.memo == "provo-test" and c.state == "OPEN"), None
-        )
+        # every page: each run closes cards of its own, so the one to reuse is soon past the first
+        found = next((c for c in lc.cards.list(state="OPEN", page_size=100) if c.memo == "provo-test"), None)
     if found is None:
         if not CREATE:
             pytest.skip("no open card with memo provo-test: set PROVO_LITHIC_CARD, or PROVO_LITHIC_CREATE=1")

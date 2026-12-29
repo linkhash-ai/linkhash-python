@@ -20,6 +20,7 @@ class FakeIssuing(stripe.HTTPClient):
         self.cards, self.by_key, self.auths, self.script = {}, {}, {}, "captured"
         self.at = None  # the second it stamps authorizations with (Stripe's times are whole seconds); None: now's
         self.creates, self.updates, self.writes = 0, [], 0
+        self.forms: list[dict] = []  # the fields of each card it was asked to issue or change, as they were sent
         self.disputes = []  # Issuing disputes, each on a capture (an Issuing transaction)
 
     def own_card(
@@ -65,6 +66,7 @@ class FakeIssuing(stripe.HTTPClient):
         path = u.path
         if method == "post" and not path.startswith("/v1/test_helpers/"):
             self.writes += 1
+            self.forms.append({k: v[0] for k, v in form.items()})
         if method == "post" and path == "/v1/issuing/cards":
             assert headers is not None
             key = headers.get("Idempotency-Key")
@@ -112,10 +114,10 @@ class FakeIssuing(stripe.HTTPClient):
             since = int((q.get("created[gte]") or ["0"])[0])
             data = [a for a in self.auths.get(q["card"][0], []) if a["created"] >= since]
             data.reverse()  # Stripe lists newest first
-            return self._ok({"object": "list", "data": data, "has_more": False, "url": path})
+            return self._ok(_page(data, q, path))
         if path == "/v1/issuing/disputes":
             data = [d for d in self.disputes if d["transaction"] == (q.get("transaction") or [""])[0]]
-            return self._ok({"object": "list", "data": data, "has_more": False, "url": path})
+            return self._ok(_page(data, q, path))
         if path.startswith("/v1/issuing/authorizations/"):
             aid = path.rsplit("/", 1)[1]
             return self._ok(next(a for auths in self.auths.values() for a in auths if a["id"] == aid))
@@ -185,6 +187,14 @@ class FakeIssuing(stripe.HTTPClient):
 
     def close(self):
         pass
+
+
+def _page(data, q, path) -> dict:
+    """One page of a list, as Stripe answers: at most 100, from after the object named."""
+    if after := q.get("starting_after"):
+        data = data[[one["id"] for one in data].index(after[0]) + 1 :]
+    size = min(int((q.get("limit") or ["10"])[0]), 100)
+    return {"object": "list", "data": data[:size], "has_more": len(data) > size, "url": path}
 
 
 def _lifecycle(form) -> dict | None:

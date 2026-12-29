@@ -161,6 +161,11 @@ def test_an_anchor_s_countersignature_by_a_revoked_or_unknown_key_or_forged_stil
     assert anchor_problem(signed, vault_key_history(history("revokedAt"))) == (
         "a countersignature beside the anchor: the vault's key that signed it was revoked"
     )
+    both = history("revokedAt")
+    both["keys"][0]["leakedFrom"] = "2026-12-01T11:00:00Z"  # it leaked, and was revoked for it: revoked counts first
+    assert (
+        anchor_problem(signed, vault_key_history(both)) is not None and uncounted(signed, vault_key_history(both)) == []
+    )
     assert "no vault key given" in str(anchor_problem(signed, [hex_of(NEW)]))
     forged = {**found, "signature": "ed25519:" + NEW.sign(b"something else").hex()}
     assert anchor_problem({**anchor, "countersignatures": [forged]}, vault_key_history(history())) == (

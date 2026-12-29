@@ -12,15 +12,18 @@ policy's proof (policy_proof_needed). It doesn't check the token against the eng
     ...
     vault.close()
 
-A domain's tests extend it by its hooks: what the vault's key signs for a kind (sign_for()), and whether a signed
-payment is the one it authorized (signed_here()). Here a kind "test" is signed with an Ed25519 key over the hash of
+A domain's tests extend it by its hooks: whether the action a request carries is the one its token approves
+(approved()), what the vault's key signs for a kind (sign_for()), and whether a signed payment is the one it authorized
+(signed_here()). Here a kind "test" is signed with an Ed25519 key over the hash of
 the body's payload.
 
 settles: what it answers when asked to countersign: "ok", "mismatch" (422), "not_yet" (409), "unsupported" (422), "down"
 (503), "refused" (403, with no code), or one of the codes of a receipt not signed as the approval allows
-("receipt_unsigned", "receipt_key_not_approved", "receipt_signature_invalid": 403). checks: "ok" or "down" (503).
+("receipt_unsigned", "receipt_key_not_approved", "receipt_signature_invalid": 403). checks: "ok", "refused" (403)
+or "down" (503).
 identity_down: it can't say who it is (GET /v1/identity answers 503). What it saw: authorized, checked, countersign,
-read (each request's body), proofs (each policy proof it was given).
+read (each request's body), proofs (each policy proof it was given), addressed (each address asked for: its
+instrument, kind and network).
 """
 
 import hashlib
@@ -55,8 +58,9 @@ class VaultStandIn:
         self.countersign: list[dict] = []
         self.read: list[dict] = []
         self.proofs: list[dict] = []
+        self.addressed: list[tuple[str, str, str | None]] = []
         self._proven: set = set()  # (group, policy version) whose proof it has seen
-        self._made: dict[str, str] = {}  # {decision id: the digest it authorized}
+        self._made: dict[str, str] = {}  # {decision id: its digest}: one approval, one countersignature
         s = self
 
         class H(BaseHTTPRequestHandler):
@@ -93,15 +97,23 @@ class VaultStandIn:
     # ---- a domain's hooks --------------------------------------------------------------------------------
 
     def address(self, instrument: str, kind: str, network: str | None) -> dict:
-        """The instrument's key, publicly, for one kind."""
-        return {"address": self.wallet_key.public_key().public_bytes_raw().hex()}
+        """The instrument's key, publicly, for one kind: another address for each instrument, kind and network."""
+        return {"address": hashlib.sha256(f"{instrument} {kind} {network}".encode()).hexdigest()}
+
+    def approved(self, body: dict, claims: dict) -> bool:
+        """Whether the action this body carries is the one the token was signed for. Here a body carries none."""
+        return True
+
+    def within(self, body: dict) -> bool:
+        """Whether this authorization is a use under an earlier approval, which the vault answers with no
+        countersignature: the check of what was signed answers with it."""
+        return False
 
     def sign_for(self, body: dict) -> tuple[dict, str]:
         """(what the rail needs, the hex digest of what was authorized) for an authorization of this body."""
         digest = hashlib.sha256(canonicalize(body.get("payload"))).digest()
-        return {"signature": self.wallet_key.sign(digest).hex(), "address": self.address("", "", None)["address"]}, (
-            digest.hex()
-        )
+        address = self.wallet_key.public_key().public_bytes_raw().hex()
+        return {"signature": self.wallet_key.sign(digest).hex(), "address": address}, digest.hex()
 
     def signed_here(self, body: dict) -> str | None:
         """The hex digest a signed payment is over, if it is signed with the vault's key; else None."""
@@ -124,7 +136,8 @@ class VaultStandIn:
         if path == "/v1/address":
             query = {k: v[0] for k, v in parse_qs(u.query).items()}
             kind = query.get("kind", "x402-evm")
-            found = self.address(str(query.get("instrument")), kind, query.get("network"))
+            self.addressed.append((str(query.get("instrument")), kind, query.get("network")))
+            found = self.address(*self.addressed[-1])
             return 200, {"instrument": query.get("instrument"), "kind": kind, **found}
         return 404, {"error": "Not Found"}
 
@@ -149,6 +162,8 @@ class VaultStandIn:
             self._proven.add((claims["group"], claims["policyVer"]))
         if route != "/v1/read" and (claims["group"], claims["policyVer"]) not in self._proven:
             return 409, {"error": "send the policy's proof of publication", "code": "policy_proof_needed"}
+        if route != "/v1/countersign" and not self.approved(body, claims):  # which carries the receipt instead
+            return 403, {"error": "the vault refuses this request: not the action the token approves"}
         if self.slow and route in ("/v1/check", "/v1/countersign"):
             time.sleep(self.slow)
         return handlers[route](body, claims)
@@ -194,19 +209,18 @@ class VaultStandIn:
     def _authorize(self, body: dict, claims: dict) -> tuple[int, dict]:
         self.authorized.append(body)
         answer, digest = self.sign_for(body)
-        self._made[claims["decisionId"]] = digest
-        return 200, {
-            **answer,
-            "decisionId": claims["decisionId"],
-            "countersignature": self._statement(claims, "vault.approved", authorized=digest),
-        }
+        first = self._made.setdefault(claims["decisionId"], digest)  # one approval, one countersignature
+        made = {**answer, "decisionId": claims["decisionId"]}
+        if self.within(body):
+            return 200, made
+        return 200, {**made, "countersignature": self._statement(claims, "vault.approved", authorized=first)}
 
     def _check(self, body: dict, claims: dict) -> tuple[int, dict]:
         self.checked.append(body)
         if self.checks == "down":
             return 503, {"error": "down"}
         digest = self.signed_here(body)
-        if digest is None:
+        if digest is None or self.checks == "refused":
             return 403, {"error": "the vault refuses this request: not the approved instrument's payment"}
         return 200, {
             "countersignature": self._statement(claims, "vault.approved", authorized=digest),

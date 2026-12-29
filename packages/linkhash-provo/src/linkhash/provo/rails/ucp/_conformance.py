@@ -6,7 +6,7 @@ it against specs/pov-vectors/ucp.json."""
 
 from __future__ import annotations
 
-from ..._adapters._conformance import as_carried
+from ..._internal._conformance import as_carried
 from ...spec.outcome import Outcome
 from ._models import require
 from ._outcome import checkout_outcome

@@ -30,7 +30,7 @@ from support.values import present  # noqa: E402
 
 from linkhash import provo  # noqa: E402
 from linkhash.provo import NO_POLICY, LocalSigner, PolicyBlocked, policy  # noqa: E402
-from linkhash.provo._adapters import _spt  # noqa: E402  (the token's expiry at a given time: the clock isn't faked)
+from linkhash.provo._internal import _spt  # noqa: E402  (the token's expiry at a given time: the clock isn't faked)
 from linkhash.provo.rails import acp, ucp  # noqa: E402
 
 SIGNER = LocalSigner(bytes(range(32)))
@@ -88,9 +88,7 @@ def test_a_ucp_checkout_paid_with_a_token_issued_for_it(stripe):
         "usage_limits[expires_at]": asked["fields"]["usage_limits[expires_at]"],
         "shared_metadata[ucp_checkout]": "chk_1",
     }
-    assert (
-        asked["version"] == "2026-09-30.preview" and asked["auth"] == "Bearer"
-    )  # the agent's key, never the business's
+    assert asked["version"] == "2026-09-30.preview" and asked["auth"] == f"Bearer {KEY}"  # the agent's own key
     expires = int(asked["fields"]["usage_limits[expires_at]"])
     # 15 minutes unless you say, rounded up to the next whole minute (a retry within it is the same request)
     assert math.ceil((before + 900) / 60) * 60 <= expires <= math.ceil((after + 900) / 60) * 60
@@ -112,6 +110,7 @@ def test_a_ucp_checkout_paid_with_a_token_issued_for_it(stripe):
 
     assert present(asyncio.run(over_async()).receipt).status == "settled"
     assert stripe.issued[-1]["fields"]["seller_details[network_business_profile]"] == "profile_test_other"
+    assert stripe.issued[-1]["auth"] == f"Bearer {KEY}"
 
 
 @needs("ucp_sdk")
@@ -164,6 +163,7 @@ def test_an_acp_checkout_paid_with_a_token_issued_for_it(stripe):
             sent.append(request.read())
         return m(request)
 
+    m.handlers = ["adyen", "stripe"]
     shop = attached("acp", route, policy=budget("1000"))
     issue = acp.issue_shared_payment_token(shop, base_url=stripe.url, key=KEY, payment_method=CARD, merchant=SELLER)
     p = provo.pay(ACP, rails=[shop], options=provo.acp(cart={"items": []}, credential=issue), **block("k1"))
@@ -171,8 +171,9 @@ def test_an_acp_checkout_paid_with_a_token_issued_for_it(stripe):
     r = p.receipt.to_dict()
     assert r["outcome"]["status"] == "settled" and r["intent"]["maxMoney"] == {"amount": "899", "currency": "USD"}
     assert r["railDetail"]["allowanceMaxMinor"] == 89900 and r["railDetail"]["allowanceMerchantId"] == SELLER
-    paid_with = json.loads(sent[0])["payment_data"]["instrument"]["credential"]
-    assert paid_with == {"type": "spt", "token": "spt_test_1"}  # ACP's own shape for a delegated token
+    paid_with = json.loads(sent[0])["payment_data"]
+    assert paid_with["instrument"]["credential"] == {"type": "spt", "token": "spt_test_1"}  # as a delegated token's
+    assert paid_with["handler_id"] == "stripe_card"  # ACP requires it: the session's handler that is Stripe's
     assert stripe.issued[0]["fields"]["seller_details[network_business_profile]"] == SELLER
     assert stripe.issued[0]["fields"]["shared_metadata[acp_checkout_session]"] == "cs_1"
     assert stripe.issued[0]["idempotency"].startswith("provo-spt:") and stripe.issued[0]["idempotency"].endswith(":k1")
@@ -284,7 +285,8 @@ def test_each_token_s_client_to_stripe_is_closed_once_it_s_issued(stripe):
 
 
 @needs("ucp_sdk")
-def test_a_retry_after_stripe_s_answer_was_lost_gets_the_same_token_back(stripe):
+@pytest.mark.parametrize("sync", [True, False], ids=["pay", "apay"])
+def test_a_retry_after_stripe_s_answer_was_lost_gets_the_same_token_back(stripe, sync):
     """Stripe issued the token, but its answer never arrived, so the checkout wasn't completed. Paying it again with
     the same idempotency key, within the same minute, sends the same request with the same Idempotency-Key, and Stripe
     answers with the token it issued: one token, never two. (A retry once the minute has turned is the next test's.)"""
@@ -294,15 +296,25 @@ def test_a_retry_after_stripe_s_answer_was_lost_gets_the_same_token_back(stripe)
     shop = attached("ucp", b)
     issue = ucp.issue_shared_payment_token(shop, base_url=stripe.url, key=KEY, payment_method=CARD)
     q = provo.quote(UCP, rails=[shop], options=provo.ucp(cart=cart()))
+
+    def pay():
+        given = {"options": provo.ucp(cart=cart(), checkout=q, credential=issue), **block("trip-42_flight-out")}
+        if sync:
+            return provo.pay(UCP, rails=[shop], **given)
+
+        async def through_async():  # a client of its own, in its own event loop
+            mine = attached("ucp", b, sync=False)
+            step = ucp.issue_shared_payment_token(mine, base_url=stripe.url, key=KEY, payment_method=CARD)
+            given["options"] = provo.ucp(cart=cart(), checkout=q, credential=step)
+            return await provo.apay(UCP, rails=[mine], **given)
+
+        return asyncio.run(through_async())
+
     stripe.mode = "lost"
-    p = provo.pay(
-        UCP, rails=[shop], options=provo.ucp(cart=cart(), checkout=q, credential=issue), **block("trip-42_flight-out")
-    )
+    p = pay()
     assert isinstance(p.error, stripe_sdk.APIConnectionError) and b.completes == 0  # no answer: complete not sent
     stripe.mode = "ok"
-    p = provo.pay(
-        UCP, rails=[shop], options=provo.ucp(cart=cart(), checkout=q, credential=issue), **block("trip-42_flight-out")
-    )
+    p = pay()
     assert p.receipt is not None
     assert p.receipt.status == "settled"
     first, again = stripe.issued
@@ -361,8 +373,8 @@ def test_under_ap2_the_offer_names_the_stripe_profile_before_the_mandates_decide
     """Under UCP's AP2 extension the payment is decided (ucp.mandates) before the credential step runs, so the
     business's Stripe profile goes on the offer then: a vault issues a token only to the profile the approved offer
     names. A checkout whose business takes no Stripe token names none."""
-    from linkhash.provo._adapters._checkouts import _name_stripe_profile
-    from linkhash.provo._adapters.block._state import current
+    from linkhash.provo._internal._checkouts import _name_stripe_profile
+    from linkhash.provo._internal.block._state import current
 
     def opened(handlers):
         b = Business()

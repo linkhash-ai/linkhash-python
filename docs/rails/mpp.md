@@ -12,7 +12,7 @@ Provo pays through pympp, MPP's Python SDK, and watches each payment through pym
 - **It pays on Tempo,** a chain built for stablecoin payments, in its TIP-20 stablecoins (6 decimals). This page uses Tempo's testnet, Moderato (chain 42431), and its test stablecoin, pathUSD. pympp has other methods too, such as a Stripe one and EVM chains. Provo records their payments as well, but this page and its tests cover Tempo.
 - **It's async underneath.** pympp has no sync client.
   - With the clients you attach, pay with `await provo.apay(…)` and quote with `await provo.aquote(…)`. `provo.pay()` turns an MPP client away.
-  - With rails from `provo.setup()`, `provo.pay()` pays MPP too. It runs `apay()` to completion, so the two pay alike.
+  - With rails from `provo.setup()`, `provo.pay()` pays MPP too, as `apay()` does, and `provo.quote()` prices it.
 
 **For MPP itself, its own docs are authoritative.** See [mpp.dev](https://mpp.dev), pympp's [repository](https://github.com/tempoxyz/pympp) for its Python SDK, and [Tempo's docs](https://docs.tempo.xyz) for Tempo. This page shows where Provo fits around pympp's calls. Its examples are one way to make those calls, so check them there.
 
@@ -85,7 +85,7 @@ What `apay()` takes, beside `rails=`:
 - **`policy=`, on `attach()`:** your own limits, each in one currency ([Your own limits](../limits.md)). The policy decides every payment through this client, before pympp signs anything.
   - It's required. Give `NO_POLICY` to pay with none, said outright.
   - A refusal raises `provo.PolicyBlocked`. Its `policy_blocked` receipt is on the error's payment, `e.payment.receipt`.
-  - A hosted policy engine, `provo.policy(url=…)`, is awaited, so the event loop isn't held while it decides.
+  - LinkHash's hosted policy engine, `provo.policy(url=…)`, isn't open yet ([join the waitlist](https://www.linkhash.ai/#join)). It is awaited, so the event loop isn't held while it decides.
 - **`options="mpp"`:** pay only over MPP, whatever else the seller offers. With an MPP client alone, that's what happens anyway.
 - **A user's AP2 mandate** (`mandates=`) doesn't decide MPP payments. MPP carries no mandate, so your policy decides alone ([Everywhere else, your policy decides](../mandates.md#everywhere-else-your-policy-decides)).
 
@@ -124,7 +124,7 @@ What happens when the seller can't be paid over MPP:
 - **`payer_key`:** the payer's Tempo private key, here from an environment variable. No key is ever written in the config. [The config: `provo.setup()`](../getting-started.md#the-config-provosetup) lists the ways to name one.
 - **`token_address`:** the stablecoin it pays in, here pathUSD.
 - **`max_amount_per_payment`:** pympp's own cap per payment, in the token.
-- **`rpc_url`:** where pympp sends Tempo's transactions, and where `resolve()` and `resolve_session()` read them.
+- **`rpc_url`:** where pympp sends Tempo's transactions, and where `rails.resolve()` reads them. `resolve_session()` takes its own, as `config=MPPConfig(rpc={chain_id: url})`.
 - **`session`:** limits for an MPP session made from this method ([Sessions](#sessions-a-payment-channel-a-receipt-per-money-movement)). `max_deposit` is what it may lock up in escrow. The optional `top_up_amount` is what each later deposit adds.
 
 <!-- example:rails-mpp-setup -->
@@ -267,10 +267,11 @@ How each way a payment ends is recorded, in the terms of POV, the outcome vocabu
 |---|---|
 | `200` with a `Payment-Receipt` | `settled`: the receipt's reference and the challenge's amount (Stripe-method payments stay reversible) |
 | Your method's own caps refused it (`max_amount`, allowed chains or currencies, `allowed_origins`) | `policy_blocked`, with the reason as the verdict |
-| No method pays the challenge | `failed` · `unsupported_capability` |
-| The token's decimals aren't known | `failed` · `validation_failed`, nothing paid. Provo reads decimals from its own table and `assets=`, never from the challenge: pympp signs the raw amount whatever decimals a seller states, so a challenge that states other decimals than its token has isn't paid either |
+| No method pays the challenge | `failed` · `unsupported_capability`, in a block of your own. `pay()` and `apay()` pass MPP over instead, and raise `provo.NoRailOffered`, with no receipt, when no other option was tried |
+| The token's decimals aren't known | the same, with `validation_failed`: nothing paid. Provo reads decimals from its own table and `assets=`, never from the challenge: pympp signs the raw amount whatever decimals a seller states, so a challenge that states other decimals than its token has isn't paid either |
+| A price that can't be read, such as one below zero | the same, with `validation_failed`: nothing paid |
 | A problem after paying (`verification-failed`, `payment-expired`, …, and a session's: `session/insufficient-balance`, `session/channel-finalized`, …), or a `403` | `failed`, mapped as in POV §10.2 (a problem type it doesn't know: `counterparty_rejected`, POV's default; `payment-outcome-unknown`: `settlement_unknown`). In Tempo's pull mode (`railDetail.mode: "pull"`) the seller broadcasts the transaction, so a seller that refuses the credential moved nothing. pympp's rule: its Tempo client pays in pull mode whenever the challenge allows it ("a local account prefers pull") |
-| A `402` after paying that asks to be paid afresh, with a fresh challenge: no problem, `payment-required`, or `payment-action-required` (a 3-D Secure step, say) | `pending` · `payer_action`: `actionDescriptor` names the challenge (`{"type": "challenge", "url", "challengeId"}`) and `expiresAt` is its `expires` (POV §10.2's "402 + fresh Challenge"). Pay it, in a payment of its own, or let it expire. With no fresh challenge to pay, `payment-required` is `failed` · `credential_invalid` and `payment-action-required` `failed` · `unsupported_capability` |
+| A `402` after paying that asks to be paid afresh, with a fresh challenge: no problem, `payment-required`, or `payment-action-required` (a 3-D Secure step, say) | `pending` · `payer_action`: `actionDescriptor` names the challenge (`{"type": "challenge", "url", "challengeId"}`) and `expiresAt` is its `expires` (POV §10.2's "402 + fresh Challenge"). Pay it, in a payment of its own. This one counts at its maximum, after it expires too. With no fresh challenge to pay, `payment-required` is `failed` · `credential_invalid` and `payment-action-required` `failed` · `unsupported_capability` |
 | Any `4xx` after paying in Tempo's push mode (`railDetail.mode: "push"`) | `failed` · `credential_invalid`, though the money moved: pympp broadcast the transfer and saw it succeed before asking (it never hands over a transfer that reverted), and the seller refused the credential after it. The transfer is in `railDetail.txHash`. Don't pay again for it, and ask the seller for the money back: your policies keep counting it as spent ([What it counts: your receipts](../limits.md#what-it-counts-your-receipts)), and `provo ledger` counts it in what was spent |
 | pympp's `PaymentOutcomeUnknownError` (a `5xx` or no reply after paying) | `settlement_unknown`, with the transaction hash when pympp can derive it: `resolve()` settles it later |
 
@@ -513,7 +514,7 @@ The deposit (0.05 pathUSD, the seller's suggested deposit) and the three request
 What to know about sessions:
 
 - **The rules are every rail's.** Outside a block, a session's challenge isn't paid (`NoPaymentBlock`). Each block holds one paid request. A top-up you make yourself, `await m.top_up("0.05")`, goes in a block of its own.
-- **The deposit is decided after pympp signs it.** pympp sizes it inside its session method, from `max_deposit`, `top_up_amount` and the seller's `suggestedDeposit`. So your policies ([Your own limits](../limits.md)) check each deposit at what its signed transaction moves, as it leaves for the seller. Only the seller can broadcast it, so a refused deposit never moves.
+- **The deposit is decided after pympp signs it,** or before, when a vault signs it. pympp sizes it inside its session method, from `max_deposit`, `top_up_amount` and the seller's `suggestedDeposit`. So your policies ([Your own limits](../limits.md)) check each deposit at what its signed transaction moves, as it leaves for the seller. Only the seller can broadcast it, so a refused deposit never moves.
 - **One writer, one request at a time.** A session's running total lives in its manager, so one instance of your agent pays through it. Instances that share your agent's name each open their own ([Payment channels](../channels.md)). pympp refuses a second request in flight on one session, before anything is paid (below).
 - **A crash** between sending a step and the block's end loses that step's receipt, as on every rail. This is the crash gap ([Managing your chain](../your-chain.md#managing-your-chain)). A lost deposit's transfer is still on-chain. `check_on_chain` lists transfers no receipt names, and `resolve_session()` records a deposit whose reply was lost once the chain shows it.
 

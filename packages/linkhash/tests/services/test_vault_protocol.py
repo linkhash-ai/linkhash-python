@@ -63,12 +63,21 @@ def test_an_authorization_carries_the_approved_countersignature_and_sends_the_pr
     assert asyncio.run(remote.aidentity())["vaultId"] == "vault-1"
 
 
-def test_an_instrument_s_key_is_asked_once_and_kept(engine, vault, tmp_path):
+def test_an_instrument_s_key_is_asked_once_for_each_kind_and_network_and_kept(engine, vault, tmp_path):
+    """A wallet's address differs by instrument, kind and network. Catches one of them left out of the request or of
+    what is kept, so that one network is given another's address; and an address asked for again each time."""
     instance, _, _ = approval(engine, tmp_path)
     remote = RemoteVault(vault.url, instance=instance)
-    first = remote.address("research-tool", "test")
-    assert remote.address("research-tool", "test") == first
-    assert remote.key_of("research-tool", "x402-tvm", "tvm:-3")["kind"] == "x402-tvm"
+    asked = [
+        ("research-tool", "x402-tvm", "tvm:-3"),
+        ("research-tool", "x402-tvm", "tvm:-239"),
+        ("research-tool", "x402-svm", None),
+        ("other-tool", "x402-svm", None),
+    ]
+    for _ in range(2):
+        assert [remote.key_of(*one)["address"] for one in asked] == [vault.address(*one)["address"] for one in asked]
+        assert remote.address("other-tool", "x402-svm") == vault.address("other-tool", "x402-svm", None)["address"]
+    assert vault.addressed == asked
 
 
 def test_a_vault_that_doesn_t_hold_an_instrument_or_doesn_t_answer_says_so(engine, tmp_path):

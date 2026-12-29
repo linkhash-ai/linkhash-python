@@ -7,6 +7,7 @@ decided is readable where the wallet signs."""
 import asyncio
 import re
 import time
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -61,6 +62,25 @@ def pay(s, url, key, prev=None):
     try:
         with payment(agent_name="research-agent", idempotency_key=key, prev_hash=prev) as p:
             s.get(url)
+    except (PolicyBlocked, ApprovalRequired) as e:  # the error carries the block, once it's left it
+        refused = present(e.payment)
+        refused.error = e
+        return refused
+    return p
+
+
+def async_session(limits):
+    """The x402 SDK's async client, attached with limits, a throwaway payer's key registered."""
+    client = x402Client()
+    register_exact_evm_client(client, EthAccountSigner(Account.create()))
+    return attach(SIGNER, client, policy=limits)
+
+
+async def pay_async(s, url, key):
+    """pay(), through an async client."""
+    try:
+        with payment(agent_name="research-agent", idempotency_key=key, prev_hash=None) as p:
+            await s.get(url)
     except (PolicyBlocked, ApprovalRequired) as e:  # the error carries the block, once it's left it
         refused = present(e.payment)
         refused.error = e
@@ -130,6 +150,22 @@ def test_the_budget_counts_its_own_payments_across_runs(seller):
     ok(*saved)
 
 
+@pytest.mark.parametrize(
+    "limit, status, paid",
+    [("budget", "policy_blocked", 0), ("max_per_day", "settled", 1)],
+)
+def test_yesterday_s_payment_counts_toward_the_budget_and_not_today_s_cap(seller, limit, status, paid):
+    """0.01 paid yesterday, 0.01 asked for today, under 0.015: over a budget, within a daily cap. Catches a budget
+    that comes back every midnight, and a daily cap that never does."""
+    old = present(pay(session(policy(policy_id="trip", max_per_tx={"USDC": "1"})), seller.url, "old").receipt).to_dict()
+    old["timestamps"]["createdAt"] = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    seller.paid = 0
+    rule: dict[str, Any] = {limit: {"USDC": "0.015"}}
+    limits = policy(policy_id="trip", receipts=[old], **rule)
+    p = pay(session(limits), seller.url, "new")
+    assert present(p.receipt).status == status and seller.paid == paid
+
+
 def test_policies_in_a_list_decide_in_the_order_given(seller):
     org = policy(policy_id="org", budget={"USDC": "0.015"}, receipts=[])
     task = policy(policy_id="task", max_per_tx={"USDC": "0.05"})
@@ -158,23 +194,13 @@ def test_policies_in_a_list_decide_in_the_order_given(seller):
 
 
 def test_payments_running_at_once_can_t_overspend_together(seller):
-    client = x402Client()
-    register_exact_evm_client(client, EthAccountSigner(Account.create()))
     limits = policy(policy_id="burst", budget={"USDC": "0.03"}, receipts=[])
-    http = attach(SIGNER, client, policy=limits)
-
-    async def one(key):
-        try:
-            with payment(agent_name="research-agent", idempotency_key=key, prev_hash=None) as p:
-                await http.get(seller.url)
-        except PolicyBlocked as e:  # the error carries the block, once it's left it
-            refused = present(e.payment)
-            refused.error = e
-            return refused
-        return p
+    http = async_session(limits)
 
     async def go():
-        done = await asyncio.gather(*(one(f"k{i}") for i in range(6)))  # each holds 0.01 while it runs
+        done = await asyncio.gather(
+            *(pay_async(http, seller.url, f"k{i}") for i in range(6))
+        )  # each holds 0.01 while it runs
         return done, limits.spent, limits.held
 
     done, spent, held = asyncio.run(go())
@@ -424,6 +450,13 @@ def _boom(request):
     raise RuntimeError("the engine is down")
 
 
+def paid_async(limits, url, key):
+    return asyncio.run(pay_async(async_session(limits), url, key))
+
+
+@pytest.mark.parametrize(
+    "paid", [lambda limits, url, key: pay(session(limits), url, key), paid_async], ids=["sync", "async"]
+)
 @pytest.mark.parametrize(
     "answer, reason",
     [
@@ -433,10 +466,13 @@ def _boom(request):
         (Decision("deny", token=7), "engine_answer_invalid"),  # pyright: ignore[reportArgumentType]  (a token is a string)
         (Decision("allow", decision_id=""), "engine_answer_invalid"),  # an id, if given, isn't empty
         (Decision("allow", policy_id=" "), "engine_answer_invalid"),  # nor is the policy it names
+        (Decision("allow", policy_mode="shadwo"), "engine_answer_invalid"),  # pyright: ignore[reportArgumentType]  (no such mode)
     ],
 )
-def test_an_engine_that_says_no_or_fails_refuses(seller, answer, reason):
-    p = pay(session(policy(policy_id="acme", decider=Engine(answer))), seller.url, "k1")
+def test_an_engine_that_says_no_or_fails_refuses(seller, answer, reason, paid):
+    """Catches an engine that crashes, or answers what isn't a Decision, letting the payment through, from a sync
+    client or an async one."""
+    p = paid(policy(policy_id="acme", decider=Engine(answer)), seller.url, "k1")
     assert type(p.error) is PolicyBlocked  # a policy's refusal: never read as the user's mandate's
     assert p.receipt is not None
     assert p.receipt.status == "policy_blocked" and seller.paid == 0
@@ -480,6 +516,20 @@ def test_an_engine_hears_only_of_blocks_that_made_receipts(seller):
     assert engine.recorded == [] and engine.seen == []
     p = pay(s, seller.url, "k2")
     assert [[r["receiptId"] for r in block] for block in engine.recorded] == [[present(p.receipt).receipt_id]]
+
+
+def test_an_engine_whose_record_fails_doesn_t_undo_the_payment(seller):
+    """The payment was made: its engine failing to record it is logged, not raised. Catches the caller getting an
+    error in place of its receipt, and perhaps paying again."""
+
+    class Forgetful(Engine):
+        def record(self, receipts):
+            raise RuntimeError("the engine's disk is full")
+
+    limits = policy(policy_id="acme", decider=Forgetful("allow"))
+    p = pay(session(limits), seller.url, "k1")
+    assert present(p.receipt).status == "settled" and seller.paid == 1
+    assert limits.spent == {"USDC": "0.01"} and limits.held == {}
 
 
 @pytest.mark.parametrize(
@@ -547,6 +597,31 @@ def test_an_engine_that_asks_waits_for_a_person(seller):
     assert r["verdict"]["kind"] == "ask" and r["outcome"]["decisionId"] == present(deciding(r["verdict"]))["decisionId"]
     assert limits.spent == {} and limits.held == {}  # nothing was signed: nothing counts
     ok(p.receipt)
+
+
+@pytest.mark.parametrize("last", [False, True], ids=["asks first", "asks last"])
+def test_one_policy_of_two_that_asks_waits_for_a_person(seller, last):
+    """The limits allow the payment and the approvals policy asks: nothing is paid until a person answers, and the
+    limits hold nothing meanwhile. Catches an ask lost among other policies' allows, and an amount held for good."""
+    limits = policy(policy_id="limits", budget={"USDC": "0.015"}, receipts=[])
+    approvals = policy(policy_id="approvals", decider=Engine(Decision("ask", ("approve it",))))
+    p = pay(session([limits, approvals] if last else [approvals, limits]), seller.url, "k1")
+    r = present(p.receipt).to_dict()
+    assert isinstance(p.error, ApprovalRequired) and seller.paid == 0
+    assert (r["outcome"]["status"], r["outcome"]["pendingReason"]) == ("pending", "human_approval")
+    assert present(deciding(r["verdict"]))["policyId"] == "approvals"
+    assert limits.held == {} and limits.left == {"USDC": "0.015"} and approvals.held == {}
+
+
+def test_a_later_policy_s_refusal_beats_an_ask(seller):
+    """Catches the policies after an ask never being heard: a person would be asked to approve what is refused."""
+    approvals = policy(policy_id="approvals", decider=Engine(Decision("ask", ("approve it",))))
+    limits = policy(policy_id="limits", max_per_tx={"USDC": "0.005"})
+    p = pay(session([approvals, limits]), seller.url, "k1")
+    r = present(p.receipt).to_dict()
+    assert type(p.error) is PolicyBlocked and seller.paid == 0
+    assert r["outcome"]["status"] == "policy_blocked"
+    assert present(deciding(r["verdict"]))["policyId"] == "limits"
 
 
 def test_a_shadow_decision_is_kept_but_never_counts(seller):

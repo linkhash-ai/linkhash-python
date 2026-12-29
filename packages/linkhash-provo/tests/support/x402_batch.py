@@ -10,6 +10,7 @@ deposit moved, but the answer is a 502) | pending (the deposit moved, but the an
 its transaction). hold: a threading.Barrier each paid request waits at before it's answered,
 so payments at once are all in flight together."""
 
+import base64
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,7 +23,7 @@ from x402.http.utils import (
 )
 from x402.schemas import PaymentRequired, PaymentRequirements, ResourceInfo, SettleResponse
 
-from linkhash.provo.rails.x402 import _batch
+from support.channel_contracts import BATCH_EVENTS, BATCH_SCHEME, batch_contract, topic
 from support.servers import Served
 
 NET, CHAIN = "eip155:84532", 84532
@@ -93,11 +94,11 @@ class BatchNode(Served):
             self.block += 1
             tx = "0x" + f"{self.block:064x}"
             for i, (name, channel, sender, *values) in enumerate(events):
-                _, types, _ = _batch.EVENTS[name]
+                signature, types, _ = BATCH_EVENTS[name]
                 self.logs.append(
                     {
-                        "address": _batch.contract(),
-                        "topics": [_batch.topic(name), channel.lower(), "0x" + sender.lower()[2:].rjust(64, "0")],
+                        "address": batch_contract(),
+                        "topics": [topic(signature), channel.lower(), "0x" + sender.lower()[2:].rjust(64, "0")],
                         "data": "0x" + encode(types, list(values)).hex(),
                         "blockNumber": hex(self.block),
                         "logIndex": hex(i),
@@ -114,7 +115,11 @@ class BatchSeller(Served):
 
     def __init__(self, node: BatchNode, price: str = "10000"):
         self.node, self.price, self.mode = node, price, "ok"
+        self.receiver = RECEIVER  # whom its terms pay
         self.hold: threading.Barrier | None = None  # each paid request waits here, while the test holds it
+        self.answers = 200  # the status of a paid answer
+        self.terms: dict = {}  # added to its terms' extra
+        self.says: dict | None = None  # members its settlement answer has instead
         self.channels: dict[str, dict] = {}  # channel id -> balance, charged, claimed
         s = self
 
@@ -133,13 +138,13 @@ class BatchSeller(Served):
 
     def _requirements(self) -> PaymentRequirements:
         return PaymentRequirements(
-            scheme=_batch.SCHEME,
+            scheme=BATCH_SCHEME,
             network=NET,
             asset=USDC,
             amount=self.price,
-            pay_to=RECEIVER,
+            pay_to=self.receiver,
             max_timeout_seconds=120,
-            extra={"receiverAuthorizer": AUTHORIZER, "withdrawDelay": 900, "name": "USDC", "version": "2"},
+            extra={"receiverAuthorizer": AUTHORIZER, "withdrawDelay": 900, "name": "USDC", "version": "2"} | self.terms,
         )
 
     def _ask(self, h, error=None):
@@ -154,6 +159,10 @@ class BatchSeller(Served):
             return self._ask(h)
         payload = decode_payment_signature_header(sig)
         inner = payload.payload
+        if self.mode == "gateway":  # it never reached the seller
+            h.send_response(502)
+            h.end_headers()
+            return
         if self.mode == "refuse":
             return self._ask(h, "invalid_batch_settlement_evm_voucher (demo)")
         cid = str(inner["voucher"]["channelId"]).lower()
@@ -198,8 +207,12 @@ class BatchSeller(Served):
             amount="",
             extra={"channelState": state, "chargedAmount": self.price},
         )
-        h.send_response(200)
-        h.send_header("PAYMENT-RESPONSE", encode_payment_response_header(sr))
+        answer = encode_payment_response_header(sr)
+        if self.says is not None:
+            said = {**json.loads(base64.b64decode(answer)), **self.says}
+            answer = base64.b64encode(json.dumps(said).encode()).decode()
+        h.send_response(self.answers)
+        h.send_header("PAYMENT-RESPONSE", answer)
         h.end_headers()
         h.wfile.write(b"ok")
 
@@ -234,6 +247,13 @@ class BatchSeller(Served):
         book = self.channels[channel.lower()]
         back, book["balance"] = book["balance"] - book["claimed"], book["claimed"]
         return self.node.emit("Refunded", channel, AUTHORIZER, back)
+
+    def withdrawn(self, channel: str) -> str:
+        """The payer took back what the receiver didn't claim, once the withdraw delay had passed, without the receiver
+        (WithdrawFinalized); its transaction."""
+        book = self.channels[channel.lower()]
+        back, book["balance"] = book["balance"] - book["claimed"], book["claimed"]
+        return self.node.emit("WithdrawFinalized", channel, RECEIVER, back)
 
 
 def _addresses(query: dict) -> list[str]:

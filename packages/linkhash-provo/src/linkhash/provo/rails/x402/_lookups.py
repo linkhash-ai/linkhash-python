@@ -12,8 +12,8 @@ from typing import TYPE_CHECKING, Any, cast
 from linkhash.core.errors import LinkHashError
 from linkhash.core.times import parse_rfc3339
 
-from ..._adapters import _evm as evm
-from ..._adapters._jsonrpc import RpcError, json_rpc, toncenter_get
+from ..._internal import _evm as evm
+from ..._internal._jsonrpc import RpcError, json_rpc, toncenter_get
 from ...spec.models import EXACT, Money
 from ...spec.outcome import ErrorCode, Outcome, Stage
 from ...spec.receipt import as_dict
@@ -233,6 +233,8 @@ class X402Lookups:
     def _amount(self, receipt: Receipt | dict) -> Money:
         d = as_dict(receipt)
         a = d["offer"]["amount"]
+        if a is None:
+            raise ValueError("this receipt doesn't say what was asked for, so what moved can't be read against it")
         return Money(a["amount"], a["currency"])
 
     def _scaled(self, receipt: Receipt | dict, x: dict, atomic: int) -> Money:

@@ -6,9 +6,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..._adapters._money_back import MoneyBack
-from ..._adapters.block._receipts import fiat
+from ..._internal._money_back import MoneyBack
+from ..._internal.block._receipts import fiat
 from ...spec.receipt import as_dict
+from ._common import charges_named
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -29,11 +30,13 @@ def money_back_with(issuer: Issuer, receipt: Receipt | dict, receipts: Iterable[
         One `provo.MoneyBack` per refund and dispute.
 
     Raises:
-        ValueError: The receipt isn't a settled card payment.
+        ValueError: The receipt isn't a settled card payment, records no card, or names only some of its charges
+            (linkhash-provo 0.1.0 cut a long list).
     """
     d = as_dict(receipt)
     if d["outcome"]["status"] != "settled" or not d.get("railReference"):
         raise ValueError("only a settled card payment has refunds or disputes to read")
+    charges_named(d)  # what can't be read must not be told as nothing coming back
     chain = [as_dict(r) for r in receipts]
     currency = d["amountSettled"]["currency"]
     out = [

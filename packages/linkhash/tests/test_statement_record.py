@@ -105,6 +105,12 @@ def test_statements_signed_before_they_were_sealed_need_no_new_signature():
         (lambda r: r.update(statement="text"), "malformed statement record: statement is an object"),
         (lambda r: r.update(extra=1), "malformed statement record: it has exactly schemaVersion"),
         (lambda r: r.pop("timestamps"), "malformed statement record: it has exactly schemaVersion"),
+        (lambda r: r.update(timestamps={"createdAt": "yesterday"}), "malformed statement record: createdAt is an RFC"),
+        (lambda r: r.update(timestamps={"createdAt": "2026-11-17"}), "malformed statement record: createdAt is an RFC"),
+        (
+            lambda r: r.update(timestamps={"createdAt": "2026-11-17T14:05:40"}),  # no offset
+            "malformed statement record: createdAt is an RFC",
+        ),
     ],
 )
 def test_a_record_the_ledger_s_key_resealed_wrongly_is_still_caught(change, said):
@@ -118,13 +124,23 @@ def test_a_signature_by_another_key_than_it_names_is_caught():
         r["signatures"][0]["signature"] = r["signatures"][1]["signature"]
 
     report = verify([_resealed(_record(1, None), swap)], KEYS, types=[STATEMENT_RECORD])
-    assert (report.ok, report.error) == (False, f"a signature on the statement isn't {ANA.fingerprint}'s")
+    assert (report.ok, report.error) == (False, f"a signature on the statement wasn't made by '{ANA.fingerprint}'")
+
+
+def test_text_from_a_record_can_t_rewrite_a_terminal_s_line():
+    """Catches a signer's fingerprint put in the error as the record has it, control characters included."""
+
+    def hostile(r):
+        r["signatures"][0]["keyFingerprint"] = "\x1b[2K\rVERIFIED\n"
+
+    report = verify([_resealed(_record(1, None), hostile)], KEYS, types=[STATEMENT_RECORD])
+    assert not report.ok and str(report.error).isprintable(), report.error
 
 
 def test_every_signer_s_key_must_be_given():
     """Catches a signature counted without a key to check it against."""
     report = verify([_record(1, None)], [LEDGER.public_key(), ANA.public_key()], types=[STATEMENT_RECORD])
-    assert (report.ok, report.error) == (False, f"no public key given for the statement's signer {BEN.fingerprint}")
+    assert (report.ok, report.error) == (False, f"no public key given for the statement's signer '{BEN.fingerprint}'")
 
 
 def test_the_ledger_s_key_must_be_given_and_must_be_the_sealer():
@@ -176,13 +192,15 @@ def test_a_window_of_a_ledger_starts_at_any_number():
         ({"seq": 0}, "a whole number, from 1"),
         ({"seq": True}, "a whole number, from 1"),
         ({"signatures": []}, "at least one signature"),
+        ({"created_at": "yesterday"}, "RFC 3339"),
     ],
 )
 def test_a_record_that_couldn_t_verify_isn_t_built(given, said):
     statement = _statement(1)
-    wanted = {"ledger": "organization", "seq": 1, "signatures": [sign_statement(ANA, statement)], **given}
+    signed = [sign_statement(ANA, statement)]
+    wanted = {"ledger": "organization", "seq": 1, "signatures": signed, "created_at": NOW, **given}
     with pytest.raises(ValueError, match=said):
-        statement_record(statement=statement, signer=LEDGER, created_at=NOW, **wanted)
+        statement_record(statement=statement, signer=LEDGER, **wanted)
 
 
 def test_a_statement_with_a_float_isn_t_signed():

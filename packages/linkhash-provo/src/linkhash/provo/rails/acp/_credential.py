@@ -7,8 +7,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, TypeGuard, cast
 
-from ..._adapters._checkout import total
-from ..._adapters._checkouts import amount_cap, warn_sending_a_card
+from ..._internal._checkout import total
+from ..._internal._checkouts import amount_cap, warn_sending_a_card
 from ._common import ATTACHMENT
 
 if TYPE_CHECKING:
@@ -16,8 +16,8 @@ if TYPE_CHECKING:
 
     import httpx
 
-    from ..._adapters._options import CredentialStep
-    from ..._adapters._spt import TokenIssuer
+    from ..._internal._options import CredentialStep
+    from ..._internal._spt import TokenIssuer
 
 
 def delegate_payment(
@@ -48,7 +48,8 @@ def delegate_payment(
         merchant_id: The merchant the allowance is for.
         limit: A lower cap than the session's total, in minor units.
         expires_in: How long the token lasts, in seconds.
-        payment_data: Other fields for `complete`'s `payment_data`, for example `handler_id`.
+        payment_data: Other fields for `complete`'s `payment_data`. ACP requires `handler_id` there: give it when the
+            session has several payment handlers. A session's only handler is named for you.
         headers: Headers for the request, for example your provider's API key.
         **fields: The request's other fields, for example `billing_address`.
 
@@ -71,21 +72,21 @@ def delegate_payment(
         }
         return {**fields, "payment_method": payment_method, "allowance": allowance}
 
-    def answer(r: httpx.Response) -> dict:
+    def answer(r: httpx.Response, session: dict) -> dict:
         r.raise_for_status()
         credential = {"type": "spt", "token": r.json()["id"]}
         instrument = {"type": payment_method.get("type", "card"), "credential": credential}
-        return {**(payment_data or {}), "instrument": instrument}
+        return {**_handler_id(session), **(payment_data or {}), "instrument": instrument}
 
     if _is_async(http):
 
         async def astep(session: dict) -> dict:
-            return answer(await http.post(url, json=request(session), headers=headers))
+            return answer(await http.post(url, json=request(session), headers=headers), session)
 
         return astep
 
     def step(session: dict) -> dict:
-        return answer(cast("httpx.Client", http).post(url, json=request(session), headers=headers))
+        return answer(cast("httpx.Client", http).post(url, json=request(session), headers=headers), session)
 
     return step
 
@@ -111,10 +112,21 @@ def providers(session: dict) -> list[str]:
     Returns:
         The providers' names; empty when the session names none.
     """
+    named = [h.get("psp") for h in _handlers(session)]
+    return list(dict.fromkeys(p for p in named if isinstance(p, str) and p))
+
+
+def _handlers(session: dict) -> list[dict]:
     payment = (session.get("capabilities") or {}).get("payment") or {}
     handlers = payment.get("handlers") if isinstance(payment, dict) else None
-    named = [h.get("psp") for h in handlers if isinstance(h, dict)] if isinstance(handlers, list) else []
-    return list(dict.fromkeys(p for p in named if isinstance(p, str) and p))
+    return [h for h in handlers if isinstance(h, dict)] if isinstance(handlers, list) else []
+
+
+def _handler_id(session: dict, psp: str | None = None) -> dict:
+    """Return `{"handler_id": …}`, which ACP requires in `payment_data`, when the session leaves no choice of payment
+    handler (among `psp`'s, if given), else {}."""
+    found = [h.get("id") for h in _handlers(session) if psp is None or str(h.get("psp")).lower() == psp]
+    return {"handler_id": found[0]} if len(found) == 1 and isinstance(found[0], str) else {}
 
 
 def _stripe_pays(session: dict) -> None:
@@ -123,7 +135,7 @@ def _stripe_pays(session: dict) -> None:
     A Stripe token pays only a merchant whose providers include Stripe, or one that names none. The merchant's choice
     comes first, so `provo.pay()` moves to your next option before anything is issued.
     """
-    from ..._adapters.picking._offers import NotTaken
+    from ..._internal.picking._offers import NotTaken
 
     named = providers(session)
     if named and STRIPE not in (p.lower() for p in named):
@@ -165,7 +177,8 @@ def issue_shared_payment_token(
         merchant: The merchant's Stripe profile (`"profile_..."`), which the token is issued to.
         limit: A lower cap than the session's total, in minor units.
         expires_in: How long the token lasts, in seconds.
-        payment_data: Other fields for `complete`'s `payment_data`.
+        payment_data: Other fields for `complete`'s `payment_data`. ACP requires `handler_id` there: the session's
+            handler that is Stripe's is named for you, unless it has several.
         base_url: Another base URL for Stripe's API, for example a stand-in's.
 
     Returns:
@@ -176,9 +189,9 @@ def issue_shared_payment_token(
         TypeError: `client` isn't attached, or another argument is of the wrong kind.
         ImportError: Stripe's SDK isn't installed.
     """
-    from ..._adapters import _spt
-    from ..._adapters.block._deciding import adeciding, deciding
-    from ..._adapters.block._state import current
+    from ..._internal import _spt
+    from ..._internal.block._deciding import adeciding, deciding
+    from ..._internal.block._state import current
 
     a = getattr(client, ATTACHMENT, None)
     if a is None:
@@ -218,17 +231,18 @@ def issue_shared_payment_token(
         )
         return fields, (_spt.idempotency_key(state.key, fields) if state is not None else None)
 
-    def answer(token: str) -> dict:
-        return {**(payment_data or {}), "instrument": {"type": "card", "credential": {"type": "spt", "token": token}}}
+    def answer(token: str, session: dict) -> dict:
+        instrument = {"type": "card", "credential": {"type": "spt", "token": token}}
+        return {**_handler_id(session, STRIPE), **(payment_data or {}), "instrument": instrument}
 
     if _is_async(client):
 
         async def astep(session: dict) -> dict:
-            return answer(await _spt.aissue(key, *await adeciding(request(session)), base_url))
+            return answer(await _spt.aissue(key, *await adeciding(request(session)), base_url), session)
 
         return astep
 
     def step(session: dict) -> dict:
-        return answer(_spt.issue(key, *deciding(request(session)), base_url))
+        return answer(_spt.issue(key, *deciding(request(session)), base_url), session)
 
     return step

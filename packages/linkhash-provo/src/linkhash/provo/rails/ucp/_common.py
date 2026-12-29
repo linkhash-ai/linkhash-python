@@ -10,7 +10,7 @@ from typing import TypeGuard
 
 from linkhash.core.errors import LinkHashError
 
-from ..._adapters._checkout import total
+from ..._internal._checkout import total
 from ...spec.outcome import ErrorCode, Stage
 
 log = logging.getLogger("linkhash.provo")

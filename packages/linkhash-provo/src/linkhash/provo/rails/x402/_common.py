@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, cast
 
-from ..._adapters.block._refusing import unknown
+from ..._internal.block._refusing import unknown
 from ...spec.outcome import ErrorCode, Outcome, Stage
 
 if TYPE_CHECKING:
@@ -87,6 +87,27 @@ RAIL_DETAIL_KEYS = frozenset(
         "txHash",
         "settledTotal",
         "logIndex",
+    }
+)
+
+
+# What a settlement answer may say on the receipt. Its other members are left out: the receipt's own, such as the
+# channel or the receipt it resolves, are never the seller's to write.
+ANSWER_KEYS = frozenset(
+    {
+        "payer",
+        "invalidReason",
+        "invalidMessage",
+        "errorReason",
+        "errorMessage",
+        "afterSettleAborted",
+        "isValid",
+        "success",
+        "transaction",
+        "amount",
+        "extra",
+        "extensions",
+        "extensionResponses",
     }
 )
 

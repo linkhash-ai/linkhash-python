@@ -6,8 +6,8 @@ import re
 
 from linkhash.core.parse import dict_at
 
-from ..._adapters.block._checks import RailChecks
-from ._common import RAIL
+from ..._internal.block._checks import RailChecks
+from ._common import RAIL, charge_ids
 
 # Each issuer's card ids (railDetail.cardId).
 CARD_IDS = {
@@ -49,9 +49,9 @@ class CardChecks(RailChecks):
                 card, charges = detail.get("cardId"), detail.get("authorizationIds")
                 if not isinstance(card, str | None) or not isinstance(charges, str | None):
                     continue  # each receipt's own check refuses it
-                for charge in (charges or "").split(","):
+                for charge in charge_ids(detail)[0]:
                     key = (card, charge)
-                    if charge and counted.setdefault(key, purchase) != purchase:
+                    if counted.setdefault(key, purchase) != purchase:
                         twice = f"{counted[key]} and {purchase}"
                         return (
                             f"{self.rail}: charge {charge} on card {key[0]} is counted by two purchases ({twice})",

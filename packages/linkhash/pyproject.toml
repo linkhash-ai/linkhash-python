@@ -1,6 +1,6 @@
 [project]
 name = "linkhash"
-version = "0.1.0"
+version = "0.1.1"
 description = "Signed records, each linked to the one before it: the base of LinkHash's linked receipts"
 readme = "README.md"
 license = "MIT"

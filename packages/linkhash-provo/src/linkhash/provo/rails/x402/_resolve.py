@@ -7,8 +7,8 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
-from ..._adapters.block._receipts import check_own_receipt as _check_own_receipt
-from ..._adapters.block._receipts import resolving_receipt
+from ..._internal.block._receipts import check_own_receipt as _check_own_receipt
+from ..._internal.block._receipts import resolving_receipt
 from ...spec.receipt import Receipt, as_dict
 from ._common import log
 from ._lookups import X402Config, X402Lookups
@@ -36,7 +36,8 @@ def resolve(
         chain can tell, else None. A network error reaching the chain also gives None.
 
     Raises:
-        ValueError: The receipt was edited or wasn't signed by `signer`, or `config` has no RPC for its network.
+        ValueError: The receipt was edited or wasn't signed by `signer`, it records no amount and the chain shows
+            the payment went through, or `config` has no RPC for its network.
     """
     d = as_dict(receipt)
     _check_own_receipt(d, signer)

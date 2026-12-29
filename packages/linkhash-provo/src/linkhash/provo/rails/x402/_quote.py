@@ -6,8 +6,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, cast
 
-from ..._adapters._quote import by_status, unreachable
-from ..._adapters.block._payment import quote_verdict, quoting
+from ..._internal._quote import by_status, unreachable
+from ..._internal.block._payment import quote_verdict, quoting
+from ...spec.models import UNREADABLE_PRICE
 from ...spec.outcome import ErrorCode
 from ...spec.quote import Quote, QuoteStatus
 from ...spec.receipt import offer_object
@@ -17,7 +18,7 @@ if TYPE_CHECKING:
     import httpx
     import requests
 
-    from ..._adapters.block._block_state import BlockState
+    from ..._internal.block._block_state import BlockState
     from ._common import HttpResponse
     from ._receipt import _Receipts
 
@@ -104,7 +105,7 @@ def _result(state: BlockState, response: HttpResponse | None, error: Exception |
         offer = offer_object(a.offer_of(req, state), RAIL) if req is not None else None
         aborted = state.aborted
         if aborted:
-            if aborted.startswith("unknown token decimals"):
+            if aborted.startswith("unknown token decimals") or aborted == UNREADABLE_PRICE:
                 return Quote.unsupported(RAIL, ErrorCode.VALIDATION_FAILED, aborted, offer)
             raise RuntimeError(f"provo: {aborted}") from error
         if state.refused and not state.controls_denied:

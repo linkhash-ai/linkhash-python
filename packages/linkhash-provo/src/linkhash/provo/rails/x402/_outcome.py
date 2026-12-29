@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from ..._adapters.block._refusing import unknown
-from ...spec.models import Money
+from ..._internal.block._refusing import unknown
+from ...spec.models import Money, holdable
 from ...spec.outcome import RECONCILE_WINDOW, ErrorCode, FinalityClass, Outcome, PendingReason, Stage, Status
 
 if TYPE_CHECKING:
@@ -155,6 +155,8 @@ def settle_answer(settle: dict, scheme: str, offered: dict, reported: dict | Non
     if settle.get("success"):
         if tx is None:  # success, but no transaction to point to
             return unknown(ErrorCode.RAIL_UNAVAILABLE, Stage.SETTLE, "settled, but no transaction was reported")
+        if scheme == "exact" and holdable(offered) is None:
+            return unknown(ErrorCode.RAIL_UNAVAILABLE, Stage.SETTLE, "settled, but the price can't be read", tx)
         if scheme == "exact":  # the payer signed one amount, and the chain moves exactly that
             return Outcome.settled(tx, Money(**offered), finality_class=FinalityClass.IRREVERSIBLE)
         if reported is None:  # upto and others: only the facilitator knows how much

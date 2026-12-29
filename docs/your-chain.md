@@ -18,10 +18,10 @@ Each receipt's `prevReceiptHash` is the hash of the one before it, back to the f
 | Gotcha | What happens | What to do |
 |---|---|---|
 | **The SDK refuses, and its error leaves the `with` block** | The lines after the block never run. The receipt isn't saved, and `last_hash` doesn't move | Save the receipt in a `finally` ([the full pattern](#the-full-pattern)) |
-| **The seller doesn't ask for a payment, or can't be reached** | `p.receipt` is `None`, so `p.receipt.receipt_hash` raises `AttributeError`. A seller that can't be reached when it is first asked is no payment. `p.error` says what ended it, `p.ok` is false, and `p.raise_for_status()` raises that error. A checkout's business that becomes unreachable later, at `complete`, makes a failed receipt instead | Check for `None`, and keep `last_hash` as it was |
+| **The seller doesn't ask for a payment, or can't be reached** | `p.receipt` is `None`, so `p.receipt.receipt_hash` raises `AttributeError`. A seller that can't be reached when it is first asked is no payment. `p.error` says what ended it, `p.ok` is false, and `p.raise_for_status()` raises that error. When the seller asked for no payment, `p.error` is `None` and `p.ok` is true. A checkout's business that can't be connected to later, at `complete`, makes a `failed` receipt instead | Check for `None`, and keep `last_hash` as it was |
 | **You move `last_hash` on before the receipt is saved** | A crash in between leaves the next receipt pointing at one you don't have. `verify` reports a gap | Save first, durably. Then move `last_hash` |
 | **Two payments start from the same `last_hash`**, from threads, async tasks or two processes | Both link to the same receipt, and `verify` reports a fork | Make one payment at a time per chain with a lock, keep a chain per instance, or link each receipt when you save it ([Many instances, processes and machines](production.md#many-instances-processes-and-machines)) |
-| **You pay from a worker thread** | A thread doesn't inherit the open `payment()` or `mandate()` block. They are context variables, which asyncio tasks inherit and threads don't. An attached client refuses to pay where no block is open, with `NoPaymentBlock`. On x402 it is the SDK's `PaymentError`, saying `no payment() block is open here`. A block the worker opens itself isn't under your `mandate()` | Run the worker's work in your context, with `pool.submit(contextvars.copy_context().run, work)`. Linking is still yours, as in the row above |
+| **You pay from a worker thread** | A thread doesn't inherit the open `payment()` or `mandate()` block. They are context variables, which asyncio tasks inherit and threads don't. An attached client refuses to pay where no block is open, with `NoPaymentBlock`. On x402 it is the SDK's `PaymentError`, saying `no payment() block is open here`, and on cards a `RuntimeError`. A block the worker opens itself isn't under your `mandate()` | Run the worker's work in your context, with `pool.submit(contextvars.copy_context().run, work)`. Linking is still yours, as in the row above |
 | **Your `agent_name` includes a version**, such as `briefing-agent/1.4.0` | If you pick the head by the full name, each release starts a new chain | Pick the head, your `last_hash`, by the name without the version: the part before `/` |
 | **You pass `None` again by mistake**, after a lost `last_hash` or a restart | A second chain starts. `verify` passes, and only `report.chains` shows it | Store `last_hash` with the receipts. After a restart, take it from your newest saved receipt |
 | **A receipt in the middle goes missing** | `verify` reports a gap at the next one | Keep every receipt, including `failed` and `settlement_unknown` ones |
@@ -105,15 +105,15 @@ It links receipts one at a time, as one writer does. For payments at once on one
 
 An **idempotency key** is your name for one payment. Use one per payment, and keep it across that payment's retries, so a retry can't pay twice (POV §2).
 
-Provo writes the key on every receipt of the payment. The receipt that resolves an open one keeps it too (PRF §3.3). Provo also sends the key on wherever the rail takes one, so the rail can drop a repeat:
+Provo writes the key on every receipt of the payment. The receipt that resolves an open one keeps it too (PRF §3.3). Provo also sends the key on wherever the rail takes one, so the rail can drop a repeat. A header holds only printable ASCII, so a key with anything else, such as an accent, or with a space at either end, goes in a header as `provo_` and its SHA-256:
 
 | Rail | Where Provo sends your key | What the rail does with a repeat |
 |---|---|---|
 | x402 | As the payment's id in x402's `payment-identifier` extension, when the seller's 402 declares it. Provo sends the key itself when x402 accepts it as an id, which takes 16 to 128 letters, digits, `-` and `_`. Otherwise it sends `provo_` and the key's SHA-256. This needs x402's `extensions` extra ([x402: Install](rails/x402.md#install)). A payment-identifier extension you registered on the client stays yours | A seller that keeps the ids answers a second payment with an id it has seen without charging again |
 | MPP (Tempo) | Nowhere. pympp's Tempo client has no field for one | n/a |
-| ACP | The `Idempotency-Key` header of the checkout's `complete` and `cancel`, unless you set one | The merchant answers with its first answer (`Idempotent-Replayed: true`) |
-| UCP | The `Idempotency-Key` header of `complete` and `cancel` (REST), or `idempotency-key` in their call's `meta` (MCP), unless you set one | The business answers with its first answer |
-| Stripe's shared payment tokens (ACP, UCP) | `Idempotency-Key: provo-spt:<a hash of the request>:<your key>` on the token request. The token's expiry is rounded up to the whole minute, so a retry within that minute sends the same request | Stripe returns the token it issued, not a second one. It refuses one key with other parameters, so each different request has a key of its own |
+| ACP | The `Idempotency-Key` header of the checkout's `complete` and `cancel`, cut to 255 characters, unless you set one | The merchant answers with its first answer (`Idempotent-Replayed: true`) |
+| UCP | The `Idempotency-Key` header of `complete` and `cancel` (REST), or `idempotency-key` in their call's `meta` (MCP), cut to 255 characters, unless you set one | The business answers with its first answer |
+| Stripe's shared payment tokens (ACP, UCP) | `Idempotency-Key: provo-spt:<a hash of the request>:<your key>` on the token request. The token's expiry is rounded up to the whole minute, so a retry within that minute sends the same request. A vault's token also never lasts past the engine's approval, rounded up the same way | Stripe returns the token it issued, not a second one. It refuses one key with other parameters, so each different request has a key of its own |
 | Cards | `provo-card:<your key>`, when Provo issues a card for the purchase. That happens with `provo.card(limit=…)` and no card, or with `cards.issue`. On Stripe it is the idempotency key, and the card's `metadata.provo_idempotency_key`. On Lithic it is the `Idempotency-Key` header | Stripe returns the card it issued. Lithic's SDK doesn't list the header, but Lithic honors it, so a repeat gets the card it issued, not a second one |
 
 **Group a task's payments with a prefix.** Don't reuse one key to tie payments together. A rail that drops repeats would answer the second payment with the first one's answer, and `verify` flags a key that settled twice.
@@ -124,7 +124,7 @@ A task's receipts, on every rail, are then the ones whose key starts with its pr
 
 ## Open receipts: closing them
 
-**A chain isn't whole until its open receipts are closed.** Some receipts are written before the answer is known. Either the reply was lost (`settlement_unknown`), or the money moves later (`pending`).
+**A chain isn't whole until its open receipts are closed.** Some receipts are written before the answer is known. Either the reply was lost (`settlement_unknown`), or the money moves later, or a person has yet to approve the payment (`pending`).
 
 Provo keeps nothing between calls, so nothing closes them for you. Ask the rail. Once it can tell, it returns a new receipt that closes the open one (PRF §3.3). Save it like any receipt.
 
@@ -132,19 +132,22 @@ Resolve a `settlement_unknown` payment before you try it again with a new idempo
 
 | Open receipt | Close it with | Until you do |
 |---|---|---|
-| `settlement_unknown`, on any rail. The reply was lost after the payment was sent, or the rail can't say whether the money moved. On x402 that is a refusal that names a transaction, or a used authorization. On MPP it is `payment-outcome-unknown`. On ACP and UCP it is a checkout status their spec doesn't define | `rails.resolve(receipt, …)`, or the rail's own `resolve(receipt, …)`: [x402's](rails/x402.md#lost-replies-resolve), [MPP's](rails/mpp.md), [ACP's](rails/acp.md), [UCP's](rails/ucp.md) | The chain doesn't say whether the money moved, how much (`amountSettled`), or in which transaction (`railReference`). Your policies and the user's mandate count it at its maximum, `intent.maxMoney`. On a crypto rail, `check_on_chain` flags its transfer as one no receipt names. Paying again with a new idempotency key could pay twice |
+| `settlement_unknown`, on any rail. The reply was lost after the payment was sent, or the rail can't say whether the money moved. On x402 that is a refusal that names a transaction, or a used authorization. On MPP it is `payment-outcome-unknown`. On ACP and UCP it is a checkout status their spec doesn't define, or an error that can't say, such as a 5xx | `rails.resolve(receipt, …)`, or the rail's own `resolve(receipt, …)`: [x402's](rails/x402.md#lost-replies-resolve), [MPP's](rails/mpp.md), [ACP's](rails/acp.md), [UCP's](rails/ucp.md) | The chain doesn't say whether the money moved, how much (`amountSettled`), or in which transaction (`railReference`). Your policies and the user's mandate count it at its maximum, `intent.maxMoney`. On a crypto rail, `check_on_chain` flags its transfer as one no receipt names, unless the receipt names the transaction. Paying again with a new idempotency key could pay twice |
+| `pending` (`network`), an x402 payment sent to the chain and not yet confirmed | `rails.resolve`, or x402's `resolve` | Whether it was confirmed. It counts at its maximum meanwhile |
+| `pending` (`payer_action`), an MPP payment the seller answered with a fresh challenge | Nothing: `resolve` returns `None` for it. Pay the new challenge, in a payment of its own ([MPP](rails/mpp.md)) | It counts at its maximum, after the challenge expires too |
+| `pending` (`human_approval`), a payment your policy asks a person about | Nothing on the rail, since nothing was sent. Once approved, pay again under the same idempotency key ([Your own limits](limits.md#a-policy-engine-decides-policyurl)) | It counts nothing |
 | `pending`, an ACP or UCP checkout waiting on the buyer or on the business. The buyer may owe a 3-D Secure check or an escalation | `rails.resolve`, or the rail's `resolve` | How the checkout ended: completed at some total, or canceled. It counts at its maximum meanwhile |
 | `pending`, a card purchase authorized but not yet captured, or with no charge yet (`keep_open=True`) | `rails.resolve`, or the issuer's `resolve` ([Cards](rails/cards.md)) | What the card was charged. Resolve it before the card pays for something else, since the next purchase's charge can't be told from this one's |
 | `pending`, each request paid through a payment channel. These are always pending, since the seller settles later | `resolve_channel()` for x402 ([batch settlement](rails/x402.md#batch-settlement-a-payment-channel-a-receipt-per-money-movement)), or `resolve_session()` for MPP ([sessions](rails/mpp.md#sessions-a-payment-channel-a-receipt-per-money-movement)). Each reads the whole channel at once | What the seller claimed (`settled`) and what came back to you (`released`). Your policies count the deposit in full until its release is recorded |
 
 `rails.resolve()` asks each receipt's own rail, with what `provo.setup()` set up:
 
-- each x402 network's `rpc_url`, and TON's `toncenter_api_key`;
+- each x402 network's `rpc_url`, and TON's `toncenter_api_key` and `toncenter_url`;
 - Tempo's RPC, which is its public one unless you name one;
 - the checkouts' clients;
 - the card's issuer.
 
-It never pays again. Here it closes whatever the chain left open. In this chain that is one x402 payment whose reply was lost, which the chain shows went through:
+It never pays again. It raises `ValueError` for a payment channel's receipt, and there is nothing to ask a rail about a payment that waits for a person. So the example leaves both out, and closes whatever else the chain left open. In this chain that is one x402 payment whose reply was lost, which the chain shows went through:
 
 <!-- example:chain-resolve -->
 ```python
@@ -159,7 +162,12 @@ receipts = [json.loads(line) for line in saved.read_text().splitlines()]
 
 closed = {(r["railDetail"] or {}).get("resolvesReceiptId") for r in receipts}  # those resolved already
 still_open = [
-    r for r in receipts if r["outcome"]["status"] in ("settlement_unknown", "pending") and r["receiptId"] not in closed
+    r
+    for r in receipts
+    if r["outcome"]["status"] in ("settlement_unknown", "pending")
+    and r["receiptId"] not in closed
+    and not (r["railDetail"] or {}).get("channelId")  # a channel's: resolve_channel() or resolve_session()
+    and r["outcome"].get("pendingReason") != "human_approval"  # waits for a person: nothing was sent
 ]
 made = []
 for r in still_open:
@@ -218,13 +226,13 @@ It prints:
 True 4 1 {'settled': 2, 'settlement_unknown': 1, 'policy_blocked': 1} None None
 ```
 
-`report.ok` is the answer. `count` and `chains` say how many receipts and chains it read, and `statuses` counts each status. On a failure, `error` says what's wrong and `broken_at` names the receipt.
+`report.ok` is the answer. `count` and `chains` say how many receipts and chains it read, and `statuses` counts each status. On a failure, `error` says what's wrong and `broken_at` names the receipt. A receipt that isn't in the format fails too, such as one over 64 KiB, or one whose `attempt.attemptNo` isn't an integer from 1.
 
 `verify` checks in two layers. It stops at the first problem, and names the receipt.
 
 **The core** reads only PRF's own fields, so it works for any rail. It checks:
 
-- that each receipt is whole. It must have every field PRF §3 gives it, and every key of its objects (`agent`, `intent`, `offer`, `attempt`, `outcome`, `timestamps`, each amount), `null` when unknown. Its schema version must be one the core knows (`prf/1.0`), and its outcome one POV allows. A key PRF doesn't name is allowed, and nothing reads it;
+- that each receipt is whole. It must have every field PRF §3 requires, and every key PRF requires of its objects (`agent`, `intent`, `offer`, `attempt`, `outcome`, `timestamps`, each amount), `null` when unknown. `assurance` may be absent, and so may the keys of `outcome` that don't apply, such as `error`. Its schema version must be one the core knows (`prf/1.0`), and its outcome one POV allows. Each amount must be a strict decimal string (`"1"`, `"0.08"`). A key PRF doesn't name is allowed, except in `verdict`, and the core doesn't read it;
 - every hash and signature;
 - that every chain starts at `"genesis"`, and every link reaches a receipt in the file. A missing receipt, the first included, is a gap. Any number of chains may share an agent's name and key, as when an agent runs as many instances, each with its own chain;
 - for a file that starts partway through each chain, called a window, that each chain starts where you said. Pass `continue_from` for that ([Pass only what you mean to check](#pass-only-what-you-mean-to-check));
@@ -236,9 +244,9 @@ True 4 1 {'settled': 2, 'settlement_unknown': 1, 'policy_blocked': 1} None None
 
 Provo keeps no state, so there is no single ordered ledger. `verify` takes receipts in any order and rebuilds the chains from their links.
 
-**Each rail's own checks** read that rail's `railDetail`, which the core never does. `verify` runs all five rails' checks unless you pass `checks=`; none needs its rail's SDK.
+**Each rail's own checks** read that rail's `railDetail`, which the core never does. `verify` runs all five rails' checks unless you pass `checks=`; none needs its rail's SDK, except to check a payment channel's vouchers (`x402[evm]` for x402's, `pympp[tempo]` for MPP's).
 
-- `X402Checks()` checks three things. A resolving receipt must point, at most once, at an earlier unresolved receipt for the same payment. `railDetail` must agree with the offer's network and payTo. Each batch-settlement voucher's signature must hold.
+- `X402Checks()` checks four things. A resolving receipt must point, at most once, at an earlier unresolved receipt for the same payment. `railDetail` must agree with the offer's network and payTo. Each batch-settlement voucher's signature must hold. And across every chain given, what a channel's seller claimed and what came back can't be more than was escrowed, its claimed total only rises, each request's total is above the last one shown accepted (a free request's may equal it), and each movement is recorded once.
 - The other rails' checks are `MPPChecks()`, `ACPChecks()` and `UCPChecks()`, each from its rail's package, and `CardChecks()`, from `linkhash.provo.rails.card`.
 - Pass `checks=[X402Checks()]` to run only some, or `checks=()` to run the core alone. `report.rail_checks` names the rails whose checks ran.
 
@@ -246,7 +254,7 @@ Provo keeps no state, so there is no single ordered ledger. `verify` takes recei
 
 It checks that the receipt is unedited and signed by the key you gave. It checks the verdict, tokens and countersignatures as for any receipt. It doesn't follow the links, so it says nothing about receipts you weren't shown.
 
-From the command line, `provo verify` runs the core and every rail's own checks. It exits 0 when everything checks out, and 1 when something doesn't:
+From the command line, `provo verify` runs the core and every rail's own checks. It exits 1 when something is wrong, 2 when a check couldn't run, and 0 otherwise. When both happen, it exits 1, unless what couldn't run stopped it before the receipts were checked ([`provo verify` in detail](reference.md#provo-verify-in-detail)):
 
 ```bash
 # the chain: hashes, signatures, links, each rail's rules (one --receipt-signer-key per agent; a replaced key and its successor together: OLD.pub,NEW.pub)
@@ -304,8 +312,8 @@ result:  OK
 - **A policy engine's decision keys.** Save the key list the engine publishes, as it is, for example as `engine-jwks.json`.
   - It lists every key the engine signed decision tokens with. A retired key carries when it was retired (`retiredAt`). A key that leaked carries when it may have been taken (`leakedFrom`).
   - A retired key's tokens check only when they were issued before its retirement and last no longer than 300 s. A leaked key's tokens never check.
-  - So save the list again after the engine replaces a key. A single key as PEM has no history, and checks any token.
-- **A policy service that keeps your agents' keys.** Ask it for the list. LinkHash's hosted services give a group's receipt keys in order, to anyone and without signing in, each as 64 hex characters. Read one with `Ed25519PublicKey.from_public_bytes(bytes.fromhex(key))`. Save them as files once, and later checks need no service.
+  - So save the list again after the engine replaces a key. A single key as PEM has no history, so it is treated as an active key.
+- **A policy service that keeps your agents' keys.** Ask it for the list, in order. When it gives each key as 64 hex characters, read one with `Ed25519PublicKey.from_public_bytes(bytes.fromhex(key))`. Save them as files once, and later checks need no service.
 
 With only the new key, the receipts the old one signed fail, and it exits 1: `result:  BROKEN at rcpt_01a1d7719690… (line 1): no public key given for 'ed25519:5647…'`.
 
@@ -325,9 +333,9 @@ provo ledger all.jsonl --last 7d
 
 ### Checking against the chain itself
 
-The checks above prove what the agent *recorded*. On EVM networks, Solana and TON you can also check what the chain *did*. For each `settled` receipt, the check asks whether its transaction (`railReference`) succeeded, and moved the receipt's amount of its token from its payer to its payee. This catches a receipt that claims a payment that never happened, or a different one.
+The checks above prove what the agent *recorded*. On EVM networks, Solana and TON you can also check what the chain *did*. For each `settled` receipt that names its transfer, the check asks whether its transaction (`railReference`) succeeded, and moved the receipt's amount of its token from its payer to its payee. This catches a receipt that claims a payment that never happened, or a different one.
 
-- **The call.** `provo.check_on_chain(receipts, rpc={"eip155:84532": "https://sepolia.base.org"})` returns an `OnChainReport`. It has `confirmed`, `mismatched` as (receipt, reason) pairs, and `unchecked` as (receipt, why) pairs. From the command line, use `provo verify --check-on-chain`, shown above.
+- **The call.** `provo.check_on_chain(receipts, rpc={"eip155:84532": "https://sepolia.base.org"})` returns an `OnChainReport`. It has `confirmed`, `mismatched` as (receipt, reason) pairs, and `unchecked` as (receipt, why) pairs. `unanswered` has the ids of the receipts whose node didn't answer, an open payment's among them: ask about them again later. From the command line, use `provo verify --check-on-chain`, shown above.
 - **Progress, for a display.** A check can take a while, since a wallet scan reads the chain window by window. `progress=` takes a function, which is called with a dict:
   - as each settled receipt's result is known: `{"receiptId", "result": "confirmed" | "mismatched" | "unchecked", "why"}`;
   - around each wallet's scan: `{"wallet", "result": "scanning"}`, then `"scanned"` with how many transfers were `unrecognized`, or `"unscanned"` with why.
@@ -346,14 +354,15 @@ The checks above prove what the agent *recorded*. On EVM networks, Solana and TO
   A UCP checkout paid with a signed x402 authorization, through a crypto handler, is checked too. UCP reports no transaction, so the checker first finds it by the authorization's payer and nonce. It reads EIP-3009's `AuthorizationUsed` event, or Permit2's nonce bitmap and `Transfer`, as `resolve()` does for a lost x402 payment. That search needs the x402 SDK's EVM extras.
 - **What's left unchecked:**
   - receipts on other rails, since Stripe-backed ACP, UCP and cards need a secret key to look up;
+  - a payment channel's settled receipts, since the seller's claim is no transfer from the payer;
   - receipts on networks you gave no RPC for;
   - receipts whose node didn't answer.
 
-  Unchecked isn't failed, so read the list.
+  Unchecked isn't failed, so read the list. `provo verify` exits 2 when a node you gave didn't answer about a receipt. The other unchecked receipts don't change its exit code.
 - **A transaction the node doesn't know is asked for again** before it's called missing (`no transaction …`). It is asked up to three more times, 1, 2 and 4 seconds apart. A public RPC is often several nodes behind one URL, not all in sync, so a newly settled transaction may not have reached the node you asked yet.
-- **An open receipt's transfer is flagged** as unrecognized, as described below, until it's resolved. The receipt that names the transaction is the resolving one.
+- **An open receipt's transfer is flagged** as unrecognized, as described below, until it's resolved, unless the receipt already names its transaction. A lost reply's doesn't: the resolving receipt does.
 - **As one of `verify`'s layers.** `verify(receipts, keys, checks=[…, OnChainChecks(rpc={…})])` stops at the first receipt the chain doesn't back.
-- **Unrecognized transfers are flags, not findings.** The check also lists each paying wallet's outgoing transfers of the receipts' tokens, over the span the receipts cover, from first to last with a margin. It flags any transfer that no receipt names. Provo can't tell you why a transfer has no receipt. It may be:
+- **Unrecognized transfers are flags, not findings.** The check also lists the outgoing transfers of each wallet that paid, or may have paid, a receipt you give, in the receipts' tokens, over the span those receipts cover, from first to last with a margin. It flags any transfer that no receipt names. Provo can't tell you why a transfer has no receipt. It may be:
   - a payment made outside Provo, by other code, a script or a person;
   - a payment interrupted before its receipt was written, because the process stopped before its block ended. This is the crash gap ([Managing your chain](#managing-your-chain));
   - the wallet's owner moving funds.
@@ -411,7 +420,7 @@ True 1 4 0
 
 One anchor, covering all four receipts, with none left uncovered. Run it again after more payments and it adds a second anchor for the new ones.
 
-- **What a pass means, with anchors given.** Every anchor is unedited, signed with the key that signed its window's last receipt, and linked to the one before it. Each window's receipts are all there, in order, under its root. Remove or change a receipt an anchor covers, the newest included, and `verify` fails, naming the anchor.
+- **What a pass means, with anchors given.** Every anchor is unedited, signed with the key that signed its window's last receipt, and linked to the one before it. Each window's receipts are all there, in order, under its root, and no receipt is covered twice. Remove or change a receipt an anchor covers, the newest included, and `verify` fails. It checks the receipts first, so a changed receipt, or a gap in the middle, is named by a receipt. Receipts gone from the end are named by the anchor that covered them.
 - **What isn't covered.** Receipts after the newest anchor aren't covered. `report.unanchored`, and the command line's `anchors:` line, say how many, every time. Anchor more often to keep that number small.
 - **Who it holds against.** An anchor holds against anyone but the key's holder. It is signed with your own receipt key, so whoever holds that key could remove receipts and sign new anchors to match. Anchors bind you too once they're somewhere you can't change, such as sent to whoever audits you, or published where nothing can be replaced.
 - **One receipt, shown to be in the chain.** `linkhash.core.prove_inclusion(window, anchor, receipt_id)` gives a short proof, about log2 of the window's size in hashes. `linkhash.core.included(receipt, proof, anchor, keys)` checks it. The checker needs only that receipt, the proof, the anchor and your public key.
@@ -428,7 +437,7 @@ An anchor is signed with your own receipt key, so it holds against everyone but 
 
 A publishing service takes the newest anchor of each chain it serves, and hashes them all into one **top hash**. It writes that hash to a public chain, in one transaction, from an address it uses for nothing else. Once it is written, nobody can change a chain up to its published anchor without it showing. That holds for the service, and for the key's holder.
 
-Provo checks publications. It doesn't write them. A service does, such as LinkHash's pay API.
+Provo checks publications. It doesn't write them: a publishing service does. LinkHash's pay API, which isn't open yet, will be one. [Join the waitlist](https://www.linkhash.ai/#join) and we'll notify you when it's ready.
 
 The service gives you one **publication record** for each publication. The record carries your chain's proof that its anchor is under that publication's top hash. The proof shows nothing of any other chain. Keep the records beside the anchors, one JSON object per line.
 
@@ -440,7 +449,7 @@ There are two checks, and a publication counts only when both pass:
   - `report.publications` says how many records hold.
 - **Against the medium.** `provo.check_written(records, publisher, rpc_url)` asks that chain's node about each record's transaction. It must be there, in a block, sent from the publisher's address, and carry exactly the record's top hash and the one before it.
   - It also asks how many transactions the address has sent. More than you were shown means a publication is being withheld.
-  - It returns `ok`, `error`, `broken_at`, `count` and `newest_at`. `newest_at` is the newest publication's block time, as the chain says it.
+  - It returns `ok`, `error`, `unread`, `broken_at`, `count` and `newest_at`. `unread` is true when the node couldn't be read, so nothing is known to be wrong. `newest_at` is the newest publication's block time, as the chain says it.
 
 **An example to check yourself.** [`examples/published/`](../examples/published/) holds what a publishing service gives one chain. It has six receipts, their three anchors, two publication records and the receipt key's public half.
 
@@ -539,14 +548,14 @@ on chain:  BROKEN: the address has written 2 publications, 1 was given (1 of 1 f
 
 | You gave | A pass means |
 |---|---|
-| every chain's whole history (the default) | Every receipt is unedited and signed by a key you gave, and none is missing, back to each chain's first. This holds for any number of chains, from several agents or from many instances of one, such as an export of the database they share |
+| every chain's whole history (the default) | Every receipt is unedited and signed by a key you gave, and none is missing before each chain's newest one given, back to its first. Receipts gone from the end don't show without anchors. This holds for any number of chains, from several agents or from many instances of one, such as an export of the database they share |
 | `--one-chain-per-key` (`one_chain_per_key=True`) | Also, no agent has a second chain under any of its keys, so no whole chain was left out from under a key you gave. Use it where each agent has one chain. Leave it off where an agent runs as several instances, each with its own |
 | `--anchors` (`anchors=`) | Also, every window an anchor covers has all its receipts, the newest included. Receipts after the newest anchor aren't covered, and the output says how many ([Anchors](#anchors-so-the-newest-receipts-cant-be-removed-unseen)) |
 | windows, each chain's receipts since your last check, with `--continue-from <hash>` once per chain. The hash is the newest receipt you checked last time in that chain | Each window is consistent, nothing is missing inside it, and it continues exactly from one of those hashes. A chain that starts at `genesis` is refused, unless you also give `--continue-from genesis` to allow new chains |
 | `--vault-key` (`vaults=`) | Also, every countersignature a receipt or an anchor carries is one of those vaults'. For a vault whose key was replaced, see the list below. Give each key once. Countersignatures are kept outside the hashes, so one removed doesn't show. The output counts what is there |
 | `--publications` (`publications=`), with `--anchors` | Also, the publication records run on with none missing, and each proof puts one of your anchors under its record's top hash. By itself, this says nothing of whether those top hashes were written anywhere ([Publications](#publications-so-nobody-you-included-can-rewrite-it)) |
 | `--publisher`, with `--publications` and that chain's node (`--publications-node`, or `--check-on-chain` for their medium). In code, `provo.check_written()` | Also, the node you named says each publication was written from the address you gave, as its record says, and that the address has written no others |
-| `--check-on-chain` | The nodes you named say each settled transaction moved what its receipt says. Transfers no receipt names are listed for you |
+| `--check-on-chain` | The nodes you named say each settled transaction they were asked about moved what its receipt says. The output counts the receipts it couldn't check. Transfers no receipt names are listed for you |
 
 **A vault whose key was replaced.** Give `--vault-key` a JSON file of the vault's key history, as the vault's operator publishes it.
 

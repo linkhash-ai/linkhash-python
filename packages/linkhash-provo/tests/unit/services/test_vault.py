@@ -66,11 +66,23 @@ def test_a_vault_that_holds_the_keys_is_told_what_pays_and_never_pays_unreachabl
 def test_a_vault_that_checks_the_agent_s_own_keys_gives_no_signers(engine, tmp_path):
     """Catches a countersigning vault handing out signers it doesn't hold: the agent's keys are in its config."""
     keys = vault(countersign_url="https://vault.example.com", policy=engine_policy(engine, tmp_path))
-    assert keys.checks and not keys.is_remote
+    assert keys.checks and not keys.signs_for_agent
     with pytest.raises(ValueError, match="give those keys to setup"):
         keys.x402_signers([NET])
     with pytest.raises(ValueError, match="through a vault that holds the keys"):
         keys.card_issuer("corp-card")
+
+
+def test_is_remote_still_answers_as_signs_for_agent(engine, tmp_path):
+    """Catches is_remote going, or answering differently, for code written against 0.1.0."""
+    limits = engine_policy(engine, tmp_path)
+    for keys, signs in (
+        (vault(url="https://vault.example.com", policy=limits, instrument="w"), True),
+        (vault(countersign_url="https://vault.example.com", policy=limits), False),
+    ):
+        assert keys.signs_for_agent is signs
+        with pytest.warns(DeprecationWarning, match="is now signs_for_agent"):
+            assert keys.is_remote is signs
 
 
 def test_a_vault_s_ton_wallet_reads_the_chain_with_the_config_s_toncenter_key(engine, tmp_path):

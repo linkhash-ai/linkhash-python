@@ -9,10 +9,10 @@ period. An agent's code should not depend on it: `policy(url=...)` and `vault(ur
 - Readers of receipts and chains: `resolving_receipt`, `iso_decimals`, `json_rpc` (and its `RpcError`).
 """
 
-from .._adapters._jsonrpc import RpcError, json_rpc
-from .._adapters.block._receipts import iso_decimals, resolving_receipt
-from .._adapters.services._policy_engine import RemoteEngine, Verdict
-from .._adapters.services._remote_policy import RemotePolicy
+from .._internal._jsonrpc import RpcError, json_rpc
+from .._internal.block._receipts import iso_decimals, resolving_receipt
+from .._internal.services._policy_engine import RemoteEngine, Verdict
+from .._internal.services._remote_policy import RemotePolicy
 
 __all__ = [
     "RemoteEngine",

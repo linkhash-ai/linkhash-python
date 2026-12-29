@@ -11,7 +11,7 @@ pytest.importorskip("mpp", reason="install with: uv run --group rails ...")
 from support.mpp_seller import PAYER, TX, StubMppSeller, payer
 from support.values import present
 
-from linkhash.provo import NO_POLICY, LocalSigner, payment, policy, verify
+from linkhash.provo import NO_POLICY, LocalSigner, payment, policy, seal, verify
 from linkhash.provo.rails.mpp import MPPChecks, MPPConfig, attach, resolve
 from linkhash.provo.spec.verdicts import deciding
 
@@ -366,6 +366,13 @@ def test_resolve_from_the_chain(mpp_seller):
     done = present(resolve(lost, prev_hash=lost.receipt_hash, signer=signer, config=config)).to_dict()
     assert done["outcome"]["status"] == "settled" and done["railDetail"]["resolvesReceiptId"] == lost.receipt_id
     assert done["prevReceiptHash"] == lost.receipt_hash
+    mined[x["txHash"]] = {"status": "0x0"}  # mined, and reverted: the transfer didn't happen
+    reverted = present(resolve(lost, prev_hash=lost.receipt_hash, signer=signer, config=config)).to_dict()
+    assert reverted["outcome"]["status"] == "failed" and reverted["amountSettled"] is None
+    body = {k: v for k, v in lost.to_dict().items() if k not in ("prevReceiptHash", "receiptHash", "signature")}
+    elsewhere = seal({**body, "railDetail": {**x, "chainId": 9}}, None, signer)
+    with pytest.raises(ValueError, match="no RPC for chain 9"):  # a setup mistake, not "can't tell yet"
+        resolve(elsewhere, prev_hash=None, signer=signer, config=config)
     report = verify([lost.to_dict(), done], [signer.public_key()], checks=[MPPChecks()])
     assert report.ok, report.error
     edited = json.loads(json.dumps(lost.to_dict()))
@@ -407,6 +414,25 @@ def test_checks_catch_a_resolution_of_a_final_receipt(mpp_seller):
     report = verify([ok.to_dict(), forged], [signer.public_key()], checks=[MPPChecks()])
     assert report.error is not None
     assert not report.ok and "already final" in report.error
+
+
+@pytest.mark.parametrize(
+    "field, other, says",
+    [
+        ("recipient", "0x" + "99" * 20, "recipient differs from the offer's payTo"),
+        ("challengeId", "another", "challengeId differs from the offer's offerRef"),
+    ],
+)
+def test_checks_catch_a_receipt_that_paid_another_offer_than_it_names(mpp_seller, field, other, says):
+    """What the rail recorded as paid is what was offered. Catches a receipt whose payment went to another recipient, or
+    answered another challenge, that still verifies."""
+    signer = LocalSigner(SEED)
+    d = present(pay(attach(signer, [payer()], policy=NO_POLICY), mpp_seller.url)).to_dict()
+    body = {k: v for k, v in d.items() if k not in ("prevReceiptHash", "receiptHash", "signature")}
+    assert verify([seal(body, None, signer)], [signer.public_key()], checks=[MPPChecks()]).ok
+    odd = seal({**body, "railDetail": {**d["railDetail"], field: other}}, None, signer)
+    report = verify([odd], [signer.public_key()], checks=[MPPChecks()])
+    assert not report.ok and says in present(report.error)
 
 
 def test_a_cap_that_skips_the_challenge_is_policy_blocked(mpp_seller):

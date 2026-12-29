@@ -13,7 +13,7 @@ By contributing, you agree that your contribution is licensed under the reposito
 
 Run the checks from the repository's root before you push. You need Python 3.12 or later and [uv](https://docs.astral.sh/uv/).
 
-- `scripts/check.sh` runs every check CI runs: lint and format, the workflows, secrets, types, known vulnerabilities in the dependencies, the tests and the quickstart.
+- `scripts/check.sh` runs the checks CI runs on one system and one Python: lint and format, the workflows, secrets, types, known vulnerabilities in the dependencies, the tests and the quickstart.
 - `scripts/check.sh --fast` runs lint, format, the workflows, secrets and types: all but the vulnerability scan, the tests and the quickstart, in under a minute.
 - The pre-commit hook runs lint, format and the secrets check on what you commit. Install it once:
 
@@ -32,7 +32,7 @@ Each package is tested from its own folder, with its own locked dependencies (`-
 uv run --locked --project packages/linkhash-provo pytest -q tests
 ```
 
-The last line runs the repository's own tests, which check the rules below. [docs/contributing.md](docs/contributing.md) says what each group of tests needs, how the guide's examples are tested, and how to run the live tests on testnets.
+The last line runs the repository's own tests, which check what the packages share, such as the rules below. [docs/contributing.md](docs/contributing.md) says what each group of tests needs, how the guide's examples are tested, and how to run the live tests on testnets.
 
 ## Layout rules
 

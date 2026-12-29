@@ -17,6 +17,7 @@ from .ids import new_record_id
 from .parse import dict_at
 from .signing import RecordSigner, SignerKind
 from .statements import signed_by, statement_hash
+from .times import parse_rfc3339
 
 __all__ = [
     "FIELDS",
@@ -49,7 +50,8 @@ def statement_record(
         The record's body.
 
     Raises:
-        ValueError: An empty ledger id, a `seq` below 1, or no signatures.
+        ValueError: An empty ledger id, a `seq` below 1, no signatures, or a `created_at` that isn't an RFC 3339
+            time with its offset.
     """
     if not isinstance(ledger, str) or not ledger:
         raise ValueError("a ledger's id is a non-empty string")
@@ -57,6 +59,7 @@ def statement_record(
         raise ValueError("a statement's number in its ledger is a whole number, from 1")
     if not signatures:
         raise ValueError("a statement record carries at least one signature")
+    parse_rfc3339(created_at)
     return {
         "schemaVersion": SCHEMA,
         "receiptId": new_record_id(),
@@ -173,6 +176,10 @@ def _malformed(record: dict) -> str | None:
     created = record["timestamps"]
     if not isinstance(created, dict) or set(created) != {"createdAt"} or not isinstance(created["createdAt"], str):
         return "malformed statement record: timestamps has exactly createdAt, a string"
+    try:
+        parse_rfc3339(created["createdAt"])
+    except ValueError:
+        return "malformed statement record: createdAt is an RFC 3339 time with its offset"
     signatures = record["signatures"]
     if not isinstance(signatures, list) or not signatures:
         return "malformed statement record: signatures is a non-empty list"
@@ -196,7 +203,7 @@ def _unsigned(record: dict, keys: Mapping, origins: Collection[str] | None = Non
             return "the same key signed the statement twice"
         seen.add(fingerprint)
         if fingerprint not in keys:
-            return f"no public key given for the statement's signer {fingerprint[:80]}"
+            return f"no public key given for the statement's signer {fingerprint[:80]!r}"
         if not signed_by(hash_text, signature, keys, origins):
-            return f"a signature on the statement isn't {fingerprint[:80]}'s"
+            return f"a signature on the statement wasn't made by {fingerprint[:80]!r}"
     return None

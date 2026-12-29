@@ -9,8 +9,8 @@ from __future__ import annotations
 import hashlib
 from typing import TYPE_CHECKING
 
-from ..._adapters._install import pip
-from ..._adapters.block._state import _state
+from ..._internal._install import pip
+from ..._internal.block._state import _state
 from ._common import log
 
 if TYPE_CHECKING:

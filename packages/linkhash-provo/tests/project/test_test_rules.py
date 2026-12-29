@@ -208,11 +208,11 @@ EXCEPTIONS: list[tuple[str, str, set[tuple[str, str]]]] = [
             "Fix: a public way to give a payment its time."
         ),
         {
-            ("private import", "linkhash.provo._adapters"),
-            ("private import", "linkhash.provo._adapters._spt"),
-            ("private import", "linkhash.provo._adapters.block._state"),
-            ("private import", "linkhash.provo._adapters._checkouts"),
-            ("private import", "linkhash.provo._adapters._checkouts._name_stripe_profile"),
+            ("private import", "linkhash.provo._internal"),
+            ("private import", "linkhash.provo._internal._spt"),
+            ("private import", "linkhash.provo._internal.block._state"),
+            ("private import", "linkhash.provo._internal._checkouts"),
+            ("private import", "linkhash.provo._internal._checkouts._name_stripe_profile"),
         },
     ),
     (
@@ -259,11 +259,11 @@ def _rules(source: str, kind: str = "unit", suite: str = "lib") -> set[tuple[str
 
 def test_the_guard_flags_a_private_import_and_a_private_attribute():
     """Catches a guard that stopped seeing private names."""
-    src = "from linkhash.provo._adapters.block._payment import payment\nfrom linkhash.provo import _x\n"
+    src = "from linkhash.provo._internal.block._payment import payment\nfrom linkhash.provo import _x\n"
     src += "import linkhash.provo.spec._y\n"
     src += "def test_a():\n    assert thing._state\n"
     assert _rules(src) == {
-        ("private import", "linkhash.provo._adapters.block._payment"),
+        ("private import", "linkhash.provo._internal.block._payment"),
         ("private import", "linkhash.provo._x"),
         ("private import", "linkhash.provo.spec._y"),
         ("private attribute", "thing._state"),
@@ -314,7 +314,7 @@ def test_a_missing_optional_module_is_a_boundary_but_a_fake_one_is_a_patch():
 
 def test_project_tests_may_read_private_tables_and_nothing_else_may():
     """Catches the project tests' allowance leaking to unit tests, or being lost."""
-    src = "from linkhash.provo._adapters.config._fields import FIELDS\ndef test_a():\n    assert x._table\n"
+    src = "from linkhash.provo._internal.config._fields import FIELDS\ndef test_a():\n    assert x._table\n"
     assert _rules(src, kind="project") == set()
-    private = {("private import", "linkhash.provo._adapters.config._fields"), ("private attribute", "x._table")}
+    private = {("private import", "linkhash.provo._internal.config._fields"), ("private attribute", "x._table")}
     assert _rules(src) == private

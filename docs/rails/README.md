@@ -24,8 +24,8 @@ Each rail's page shows where Provo fits into that rail. It also links the rail's
 ## What every rail shares
 
 - **One block, one payment.** Every payment runs in a `payment()` block, from `provo`: `with payment(agent_name=…, idempotency_key=…, prev_hash=…) as p:`. `pay()` opens one for you. It's the same block on every rail, so one chain can mix rails.
-  - A second payment in the block isn't made. x402 aborts it, and its SDK raises its own `PaymentError`. MPP doesn't pay it. ACP, UCP and cards raise `provo.OnePaymentPerBlock`.
-  - Nothing is paid outside a block. An attached client asked to pay where no block is open raises `provo.NoPaymentBlock`. A worker thread doesn't inherit the block it was started in.
+  - A second payment in the block isn't made. x402 aborts it, and its SDK raises its own `PaymentError`. MPP, ACP, UCP and cards raise `provo.OnePaymentPerBlock`.
+  - Nothing is paid outside a block. Where no block is open, MPP, ACP and UCP raise `provo.NoPaymentBlock`, x402's SDK raises its own `PaymentError`, and a card raises `RuntimeError`. A worker thread doesn't inherit the block it was started in.
 - **You keep the state.** Provo keeps nothing. Store each `p.receipt`, and pass its `receipt_hash` as the next block's `prev_hash` ([Managing your chain](../your-chain.md#managing-your-chain)).
 - **Every attempt is a receipt.** Its status is one of these:
   - `settled`, `failed`, `cancelled` or `pending`;
@@ -33,13 +33,13 @@ Each rail's page shows where Provo fits into that rail. It also links the rail's
   - `settlement_unknown`, when money may have moved but nobody can say yet.
 
   A payment channel's deposit is `escrowed`, and what comes back from it is `released` ([Payment channels](../channels.md)).
-- **Open receipts are closed later, never paid again.** The rail's `resolve(...)` closes a `settlement_unknown` or `pending` receipt. It writes a new receipt that points at the open one, in `railDetail.resolvesReceiptId` ([Open receipts: closing them](../your-chain.md#open-receipts-closing-them)).
-- **Your limits decide first, on every rail.** A policy decides each payment at the most it can charge, before anything is signed. For an MPP session's deposit, that is before the deposit leaves for the seller ([Your own limits](../limits.md)).
+- **Open receipts are closed later, never paid again.** The rail's `resolve(...)` closes a `settlement_unknown` or `pending` receipt. A payment channel's are closed by `resolve_channel()` (x402) or `resolve_session()` (MPP). It writes a new receipt that points at the open one, in `railDetail.resolvesReceiptId` ([Open receipts: closing them](../your-chain.md#open-receipts-closing-them)).
+- **Your limits decide first, on every rail.** A policy decides each payment at the most it can charge, before anything is signed. A payment channel's deposit is the exception, on x402 and MPP: your client signs it first, and the policy decides it before it leaves for the seller. Through a vault that holds the keys, it is decided before it's signed ([Your own limits](../limits.md)).
   - The user's AP2 mandate decides only the UCP checkouts that carry it, after your policy ([AP2 mandates](../mandates.md)).
   - With no mandate to check, `payment(..., mandate_ref="…")` writes a reference into `intent.mandateRef` as given, unchecked.
-- **Anyone can check the receipts, with Provo alone.** `provo.verify(receipts, [public_key])` runs the core checks and every rail's own.
+- **Anyone can check the receipts.** `provo.verify(receipts, [public_key])` runs the core checks and every rail's own.
   - The rail checks are `X402Checks`, `MPPChecks`, `ACPChecks`, `UCPChecks` and `CardChecks`. Each comes from its rail's package: `linkhash.provo.rails.x402`, `…mpp`, `…acp`, `…ucp` and `…card`. To run only some, give them as `checks=[…]`, and `checks=()` runs none.
-  - None of them needs its rail's SDK, and neither does `provo verify`. Whoever checks your receipts installs only Provo.
+  - They need no rail's SDK, and neither does `provo verify`, with one exception. Checking a payment channel's vouchers needs `x402[evm]` for x402's, or `pympp[tempo]` for MPP's.
 
 ### Why a `payment()` block, and not `attach()` alone
 
@@ -68,7 +68,7 @@ Everything else is the rail's own SDK, as you use it now. How `attach` watches a
   - `rails=` is what `provo.setup()` returned, or a list of the clients you attached.
   - With async clients, use `await provo.apay(…)` and `await provo.aquote(…)`.
 - **Checkouts and cards: by name.** ACP, UCP and cards don't answer with a 402, so name them in `options=`. Use `provo.acp(…)`, `provo.ucp(…)` or `provo.card(…)` ([Pay on any rail](../getting-started.md#pay-on-any-rail)). Given only such clients and no `options=`, `pay()` and `quote()` raise `TypeError`, naming the option to use.
-- **Or found: `provo.discover(url, rails=…)`**, or `await provo.adiscover(…)`. It returns the rails that can pay the counterparty, in your order. Each is a `provo.RailOffer`, with `rail`, `client`, `evidence` and `detail`. Its `evidence` says how it knows:
+- **Or found: `provo.discover(url, rails=…)`**, or `await provo.adiscover(…)`. It returns the rails that can pay the counterparty: those a 402 names in your order, else UCP first, then ACP and cards. Each is a `provo.RailOffer`, with `rail`, `client`, `evidence` and `detail`. Its `evidence` says how it knows:
   - `"402"`: the URL asks for payment, and its 402 names this rail (x402, MPP). Then only those count, since that resource sells itself.
   - `"profile"`: the business's UCP profile offers checkout over this client's transport, REST or MCP. The profile is `/.well-known/ucp` at the URL's origin. `detail` has its endpoint and payment handlers.
   - `"caller"`: ACP and cards publish nothing to check, so they're listed on your say, after the rails with evidence.
@@ -84,13 +84,13 @@ Everything else is the rail's own SDK, as you use it now. How `attach` watches a
   | UCP | `httpx.Client` (REST) | `httpx.AsyncClient` (REST), an MCP session | no: no 402 | no: no 402 |
   | Cards | the issuer's SDK client (Stripe, Lithic) | none | no: no 402 | no: no 402 |
 
-  The table is for clients you attach yourself. With rails from `provo.setup()`, `provo.pay()` is `apay()` run to completion, unless a card pays. So it pays MPP too, and the two pay alike.
+  The table is for clients you attach yourself. With rails from `provo.setup()`, `provo.pay()` pays every rail, in one list of options. A card is paid through its own sync client. Everything else is paid through the async clients, as `apay()` pays it, MPP too. `provo.quote()` prices MPP too. `apay()` and `aquote()` refuse a card with `TypeError`, before the seller is asked anything.
 
   What is awaited under `apay()`, so the event loop isn't held while it answers:
-  - For an x402 or MPP charge, a hosted policy engine and vault, given by address.
-  - For a UCP or ACP checkout through an async client, the hosted policy engine too. It is awaited at the checkout's requests, its quote, its Stripe token step and the user's mandates (`await ucp.amandates()`).
+  - For an x402 or MPP charge, LinkHash's hosted policy engine, given by address. Its hosted vault too, for x402. Neither is open yet ([join the waitlist](https://www.linkhash.ai/#join)). An MPP payment waits for the vault on the loop, except by its Stripe method.
+  - For a UCP or ACP checkout through an async client, the policy engine too. It is awaited at the checkout's requests, its quote, its Stripe token step and the user's mandates (`await ucp.amandates()`).
 
-  A card is sync. From asyncio, pay it with `await asyncio.to_thread(provo.pay, …)`. A channel's deposit signed by a vault is decided inside the SDK's signer, on the loop ([Limits](../limits.md)).
+  A card is sync. From asyncio, pay it with `await asyncio.to_thread(provo.pay, …)`. An MPP session's deposit that a vault signs or checks is decided inside the SDK's signer, on the loop ([In production](../production.md)).
 
 ## Asking the price first
 
@@ -115,7 +115,7 @@ Every receipt names the payment's parties in its rail's `railDetail`. The common
 | UCP | the agent; for a crypto handler's signed x402 credential, `x402Payer` | `business`: the business's origin (also `offer.payTo`) | `instrumentType`, `instrumentBrand`, `instrumentLast4` (the instrument's display details); for a crypto credential, `x402Network`, `x402Asset`, `x402PayTo`, `x402AmountAtomic`, `x402Nonce`, `x402ValidBefore` (Permit2's deadline) and `x402TransferMethod` (`eip3009` or `permit2`) |
 | Cards | `cardId`, `cardholder` (Stripe: the cardholder; Lithic: the card's account token), `last4` | `merchantName`, `merchantNetworkId`, `merchantCategory` | `issuer` (`stripe`, `lithic`) |
 
-A receipt never holds a card number or a payment token. It holds only two kinds of signature:
+A receipt never holds a card number or a payment token. Beside the receipt's own signature and its decisions', it holds only two kinds of payment signature:
 
 - a payment channel's vouchers (`voucherSignature`), so the rail's checks can verify each one;
 - on Solana, the payer's own signature on the transaction (`payerSignature`), which `resolve()` uses to find it on the chain.

@@ -5,15 +5,15 @@ x402BatchSettlement contract's events only when you call `resolve_channel()`.
 from __future__ import annotations
 
 import json
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import TYPE_CHECKING, cast
 
 from linkhash.core.times import now_rfc3339
 
-from ..._adapters import _evm as evm
-from ..._adapters.block._receipts import check_own_receipt, money
-from ..._adapters.vault._checks import countersigned
-from ...spec.models import Money
+from ..._internal import _evm as evm
+from ..._internal.block._receipts import check_own_receipt, money
+from ..._internal.vault._checks import countersigned
+from ...spec.models import EXACT, Money
 from ...spec.outcome import Outcome
 from ...spec.receipt import Receipt, as_dict, build, carried
 from ...spec.sealing import seal
@@ -24,11 +24,12 @@ from ._lookups import X402Config
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
+    from eth_typing import HexStr
     from linkhash.core.signing import RecordSigner
     from web3 import Web3
     from web3.types import FilterParams
 
-    from ..._adapters.vault._vault import Vault
+    from ..._internal.vault._vault import Vault
 
 RAIL = "x402"
 # a step's own evidence: not carried over to the receipts that record what the chain did later
@@ -61,8 +62,7 @@ def resolve_channel(
         config: The RPC URL per network (`X402Config.rpc`).
         channel: One channel id, to read that channel alone.
         vault: What `provo.vault()` made, when a vault authorized the channel's deposit. Each claim's receipt is then
-            countersigned under the deposit's approval, the vault reading the claim on chain itself. The vault's answer
-            never makes this fail.
+            countersigned by the vault, under the deposit's approval. The vault's answer never makes this fail.
 
     Returns:
         The new receipts, oldest first, each linked after the one before. Empty when nothing new happened. Save them in
@@ -120,6 +120,7 @@ class _Channel:
         self.escrow = detail.get("escrow")
         resolved = {(r.get("railDetail") or {}).get("resolvesReceiptId") for r in mine} - {None}
         self.recorded = {_mark(r) for r in mine if (r.get("railDetail") or {}).get("logIndex") is not None}
+        self.escrowed = {str(r.get("railReference")).lower() for r in mine if r["outcome"]["status"] == "escrowed"}
         self.requests = [r for r in mine if _is_request(r)]
         self.deposits = [r for r in mine if _is_deposit(r)]
         self.open_requests = [
@@ -139,7 +140,8 @@ class _Channel:
         for r in mine:
             status, amount = r["outcome"]["status"], (r.get("amountSettled") or {}).get("amount")
             if status in ("escrowed", "settled", "released") and amount is not None:
-                moved["escrowed" if status == "escrowed" else "out"] += Decimal(str(amount))
+                with localcontext(EXACT):  # whatever precision the host set
+                    moved["escrowed" if status == "escrowed" else "out"] += Decimal(str(amount))
         self.held = moved["escrowed"] > moved["out"]  # money still in escrow
 
     def open(self) -> bool:
@@ -149,7 +151,8 @@ class _Channel:
 
     def events(self) -> list[dict]:
         """The channel's contract logs, oldest first, from its first deposit's block (or the chain's last
-        log_window_blocks blocks, when no deposit names its transaction)."""
+        log_window_blocks blocks, when no deposit names its transaction), and as many blocks before it when a deposit
+        that names none is open."""
         url = self.config.rpc.get(self.network)
         if not url:
             raise OSError(f"no RPC for {self.network} (X402Config.rpc)")
@@ -158,13 +161,15 @@ class _Channel:
         latest = _latest(w3)
         start = None
         for r in self.deposits:
-            tx = r.get("railReference") or (r.get("railDetail") or {}).get("txHash")
-            found = _read(lambda tx=tx: w3.eth.get_transaction_receipt(tx)) if tx else None
+            tx = evm.tx_hash(r.get("railReference") or (r.get("railDetail") or {}).get("txHash"))
+            found = _read(lambda tx=tx: w3.eth.get_transaction_receipt(cast("HexStr", tx))) if tx else None
             if found and found.get("blockNumber") is not None:
                 block = int(found["blockNumber"])
                 start = block if start is None else min(start, block)
         window = max(int(self.config.log_window_blocks), 1)
         start = max(latest - window + 1, 0) if start is None else start
+        if any(not _names_tx(r) for r in self.open_deposits):  # one whose reply was lost may be before the first named
+            start = max(start - window, 0)
         topics = [[_batch.topic(n) for n in _batch.EVENTS], self.cid]
         logs: list = []
         while start <= latest:
@@ -213,6 +218,8 @@ class _Channel:
             self.recorded.add(mark)
 
         if name == "Deposited":
+            if where["txHash"].lower() in self.escrowed:  # a receipt names it already
+                return []
             target = next((r for r in self.open_deposits if _deposit_matches(r, args["amount"], where["txHash"])), None)
             if target is not None:  # a deposit whose reply was lost: the chain shows it moved
                 self.open_deposits.remove(target)
@@ -258,8 +265,9 @@ class _Channel:
         paid = self._money(delta)
         if newly:
             base, key = newly[-1], newly[-1]["idempotencyKey"]
-            covered = sum((Decimal(r["offer"]["amount"]["amount"]) for r in newly), Decimal(0))
-            agreed = {"amount": format(covered.normalize(), "f"), "currency": base["offer"]["amount"]["currency"]}
+            with localcontext(EXACT):
+                covered = sum((Decimal(r["offer"]["amount"]["amount"]) for r in newly), Decimal(0)).normalize()
+            agreed = {"amount": format(covered, "f"), "currency": base["offer"]["amount"]["currency"]}
         else:  # a claim of a voucher no receipt here records (a crash, say): it resolves nothing
             base, key, agreed = (
                 (self.deposits or self.mine)[0],
@@ -358,6 +366,10 @@ def _is_deposit(r: dict) -> bool:
 
 def _cumulative(r: dict) -> int:
     return int(r["railDetail"]["cumulativeAmount"])
+
+
+def _names_tx(r: dict) -> bool:
+    return evm.tx_hash(r.get("railReference") or r["railDetail"].get("txHash")) is not None
 
 
 def _deposit_matches(r: dict, amount: int, tx: str) -> bool:

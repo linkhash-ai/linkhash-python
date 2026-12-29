@@ -114,6 +114,6 @@ def test_a_countersignature_that_names_its_key_is_checked_against_that_key():
 
     named = {**receipt, "countersignatures": [settled(vault, names=True)]}
     assert countersignature_problem(named, tuple(hexed)) is None
-    assert "no vault key given (vaults) for ed25519:" in str(countersignature_problem(named, (hexed[1],)))
+    assert "no vault key given (vaults) for 'ed25519:" in str(countersignature_problem(named, (hexed[1],)))
     unnamed = {**receipt, "countersignatures": [settled(vault, names=False)]}  # made before vaults named their key
     assert countersignature_problem(unnamed, tuple(hexed)) is None

@@ -388,3 +388,15 @@ def test_a_card_s_own_details_sent_to_a_merchant_s_provider_are_sent_with_a_warn
     said = [r.getMessage() for r in caplog.records if "sends a card's details" in r.getMessage()]
     assert len(said) == 2 and "acp.delegate_payment" in said[0] and "ucp.tokenize" in said[1]
     assert len(sent) == 3  # sent all the same: the warning refuses nothing
+
+
+@pytest.mark.parametrize("kind, warned", [("card", 1), ("pan", 1), ("network_token", 0), ("token", 0)])
+def test_each_name_ucp_gives_a_card_number_is_warned_of(caplog, kind, warned):
+    """UCP's SDK names a card's number "pan" now, and "card" before. Catches a card number sent silently under either;
+    a network token or a tokenizer's isn't the card's number."""
+    answer = httpx.MockTransport(lambda _: httpx.Response(200, json={"type": "token", "token": "t"}))
+    http = httpx.Client(transport=answer, base_url="https://psp.example")
+    checkout = {"id": "chk_1", "currency": "USD", "totals": [{"type": "total", "amount": 1000}]}
+    with caplog.at_level(logging.WARNING, logger="linkhash.provo"):
+        ucp.tokenize(http, credential={"type": kind, "number": "4242424242424242"})(checkout)
+    assert len([r for r in caplog.records if "sends a card's details" in r.getMessage()]) == warned

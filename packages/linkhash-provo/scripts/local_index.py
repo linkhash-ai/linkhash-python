@@ -15,7 +15,7 @@ Install from it with the local index checked first, so a package of the same nam
 instead, and everything else comes from PyPI:
 
     uv pip install --index-url https://pypi.org/simple --extra-index-url http://127.0.0.1:8765/simple \\
-        --index-strategy first-index linkhash-provo==0.1.0
+        --index-strategy first-index linkhash-provo==0.1.1
 """
 
 import argparse

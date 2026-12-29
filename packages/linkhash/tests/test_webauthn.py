@@ -1,6 +1,9 @@
 """Passkey signatures: checked with the public key alone, in the one string a statement carries."""
 
+import hashlib
+
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
 from support.authenticator import Authenticator
 
 from linkhash.core import (
@@ -49,6 +52,14 @@ def test_a_signature_made_any_other_way_is_refused(how):
     assert not verify_assertion(device.public_key(), TEXT, device.sign(TEXT, **how), origins=[ORIGIN])
 
 
+def test_a_site_with_a_port_is_named_by_its_host_alone():
+    """The key belongs to "localhost"; the site is "http://localhost:8787". Catches the port taken for part of the
+    host, which refuses every such signature, and a signature made at another port accepted."""
+    device = Authenticator("http://localhost:8787")
+    assert verify_assertion(device.public_key(), TEXT, device.sign(TEXT), origins=["http://localhost:8787"])
+    assert not verify_assertion(device.public_key(), TEXT, device.sign(TEXT), origins=["http://localhost:8788"])
+
+
 def test_without_the_sites_given_the_site_isn_t_checked_and_the_rest_is():
     device = Authenticator("https://anywhere.example")
     assert verify_assertion(device.public_key(), TEXT, device.sign(TEXT))
@@ -67,6 +78,15 @@ def test_keys_of_each_kind_are_named_by_their_kind_and_bytes():
     assert fingerprint_of(Authenticator(ORIGIN, "p256").public_key()).startswith("p256:")
     assert fingerprint_of(Authenticator(ORIGIN, "ed25519").public_key()).startswith("ed25519:")
     assert len(fingerprint_of(Authenticator(ORIGIN, "p256").public_key())) == 5 + 64
+
+
+def test_a_p_256_key_s_fingerprint_never_changes():
+    """Records already made name a passkey by it. Catches it taken over another form of the key (its compressed point):
+    every record a passkey signed would name a key nobody has. The key is P-256's own base point (SEC 2, 2.4.2)."""
+    key = ec.derive_private_key(1, ec.SECP256R1()).public_key()
+    x = "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"  # pragma: allowlist secret (public)
+    y = "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"  # pragma: allowlist secret (public)
+    assert fingerprint_of(key) == "p256:" + hashlib.sha256(bytes.fromhex("04" + x + y)).hexdigest()
 
 
 def test_a_statement_is_signed_either_way_and_each_form_needs_its_own_kind_of_key():
@@ -109,7 +129,7 @@ def test_a_ledger_whose_statements_were_signed_with_passkeys_verifies():
     elsewhere = verify(records, keys, types=[StatementRecord(origins=["https://another.example"])])
     assert (elsewhere.ok, elsewhere.error) == (
         False,
-        f"a signature on the statement isn't {fingerprint_of(device.public_key())}'s",
+        f"a signature on the statement wasn't made by '{fingerprint_of(device.public_key())}'",
     )
 
 
@@ -123,7 +143,7 @@ def test_a_ledger_with_a_passkey_signature_made_without_verifying_the_person_doe
     assert (
         not report.ok
         and report.error is not None
-        and report.error.startswith("a signature on the statement isn't p256:")
+        and report.error.startswith("a signature on the statement wasn't made by 'p256:")
     )
 
 

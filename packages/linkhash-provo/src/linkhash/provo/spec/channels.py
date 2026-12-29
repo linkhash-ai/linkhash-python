@@ -7,10 +7,13 @@ a deposit twice. Used by tools that add money up, such as `provo ledger` and a p
 """
 
 from collections.abc import Callable
-from decimal import Decimal, InvalidOperation
+from contextlib import suppress
+from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any
 
 from linkhash.core.parse import dict_at
+
+from .models import EXACT
 
 __all__ = [
     "CHANNEL",
@@ -59,8 +62,8 @@ def check_chains(
     """Check one rail's payment channels across every chain at once.
 
     Many instances of an agent share its key, each with its own chain, so a channel may span chains. Per channel:
-    what was settled and released is at most what was escrowed, running totals only rise, and each deposit and
-    on-chain movement is recorded once.
+    what was settled and released is at most what was escrowed, settlements' running totals only rise, each request's
+    is above the last one shown accepted, and each deposit and on-chain movement is recorded once.
 
     Args:
         chains: Every chain, each in chain order.
@@ -99,7 +102,10 @@ def check_chains(
                 if found:
                     return f"{label}: channel {cid}: {found}", rid
             elif d.get("cumulativeAmount") is not None and "resolvesVia" not in d and status not in UNPAID:
-                found = _rises(rising, (cid, "requests"), d["cumulativeAmount"], "requests' running totals")
+                what = "requests' running totals"
+                found = _requested(
+                    rising, (cid, "requests"), d, what, free=_free(r), shown=status != "settlement_unknown"
+                )
                 if found:
                     return f"{label}: channel {cid}: {found}", rid
     for cid, book in books.items():
@@ -124,10 +130,37 @@ def _entered(book: dict, side: str, amount: dict) -> str | None:
     if book["currency"] not in (None, amount.get("currency")):
         return " moves money in two currencies"
     try:
-        total = book[side] + value
+        with localcontext(EXACT):  # whatever precision the host set
+            total = book[side] + value
     except ArithmeticError:  # beyond what a decimal context adds (1e999999999)
         return ": an amount is too large to add up"
     book["currency"], book[side] = amount.get("currency"), total
+    return None
+
+
+def _free(r: dict) -> bool:
+    """Whether a request asked for nothing: its voucher is for the running total as it was."""
+    try:
+        return Decimal(str(dict_at(dict_at(r, "offer"), "amount").get("amount"))) == 0
+    except InvalidOperation:
+        return False
+
+
+def _requested(seen: dict, key: tuple, detail: dict, what: str, *, free: bool, shown: bool) -> str | None:
+    """Check a request's running total against the last one shown accepted, which is what the payer adds each price to:
+    a request that was lost, or not shown accepted, moves nothing on."""
+    try:
+        n = int(detail["cumulativeAmount"])
+    except (TypeError, ValueError, OverflowError):
+        return f"a running total isn't a number ({detail['cumulativeAmount']!r})"
+    if key in seen and (n < seen[key] if free else n <= seen[key]):
+        return f"the {what} don't rise ({n} after {seen[key]})"
+    if shown:
+        # The seller's word: one that isn't a number shows nothing
+        with suppress(KeyError, TypeError, ValueError, OverflowError):
+            taken = int(detail["acceptedCumulative"])
+            if taken <= n:  # nor does one over what was signed
+                seen[key] = max(taken, seen.get(key, taken))
     return None
 
 

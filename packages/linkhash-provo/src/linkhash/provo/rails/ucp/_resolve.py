@@ -6,9 +6,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..._adapters._checkout import _json, unreachable
-from ..._adapters._reply import mcp_object
-from ..._adapters.block._receipts import check_own_receipt, resolving_receipt
+from ..._internal._checkout import _json, unreachable
+from ..._internal._reply import mcp_object
+from ..._internal.block._receipts import check_own_receipt, resolving_receipt
 from ...spec.outcome import FinalityClass
 from ...spec.receipt import Receipt, allowed_detail, as_dict
 from ._common import RAIL, RAIL_DETAIL_KEYS, _is_checkout, log
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     import httpx
     from linkhash.core.signing import RecordSigner
 
-    from ..._adapters.picking._marks import McpSession
+    from ..._internal.picking._marks import McpSession
 
 
 def resolve(

@@ -37,9 +37,10 @@ def limit_types() -> frozenset[str] | None:
 def check(c: Checks) -> None:
     from linkhash.provo.sdk_tables import AP2_MONEY_LIMITS as MONEY_LIMITS
     from linkhash.provo.sdk_tables import AP2_SIGNED_LIMITS as SIGNED_LIMITS
+    from linkhash.provo.sdk_tables import AP2_UNCHECKED_LIMITS as UNCHECKED_LIMITS
 
     _imports.check(c, PACKAGE)
-    known = {*MONEY_LIMITS, *SIGNED_LIMITS}
+    known = {*MONEY_LIMITS, *SIGNED_LIMITS, *UNCHECKED_LIMITS}
     limits = limit_types()
     if limits is None:
         c.need(False, "OpenPaymentMandate.constraints", MANDATE, "Provo can't read a mandate's limits")

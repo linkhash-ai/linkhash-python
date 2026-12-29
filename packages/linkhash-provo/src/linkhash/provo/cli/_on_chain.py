@@ -4,6 +4,7 @@ import argparse
 import os
 from collections.abc import Iterable
 
+from ._exit_codes import BROKEN, UNCHECKED
 from ._files import readable_receipts
 from ._printable import say
 
@@ -20,10 +21,11 @@ def networks(given: Iterable[str]) -> dict:
 
 
 def on_chain_command(args: argparse.Namespace, lines: list[bytes], line_of: list[int]) -> int:
-    """Ask each network's node about the settled receipts' transactions (check_on_chain), and print it."""
+    """Ask each network's node about the settled receipts' transactions (check_on_chain), print what it said and
+    return the exit code: BROKEN when the chain doesn't back one, UNCHECKED when a node didn't answer."""
     if not args.check_on_chain:
         return 0
-    from .._adapters._onchain import check_on_chain
+    from .._internal._onchain import check_on_chain
 
     rpc = networks(args.check_on_chain)
     receipts, numbered = readable_receipts(lines, line_of)
@@ -53,4 +55,6 @@ def on_chain_command(args: argparse.Namespace, lines: list[bytes], line_of: list
                 f"    {u['network']} · from {u['payer']} · {u['amount']} (atomic) of {u['token']} "
                 f"to {u['to']} · tx {u['tx']}"
             )
-    return 1 if report.mismatched else 0
+    if report.mismatched:
+        return BROKEN
+    return UNCHECKED if report.unanswered else 0

@@ -66,7 +66,7 @@ def test_sealing_again_replaces_the_link_fields_and_leaves_the_body():
     assert again["receiptHash"] != first["receiptHash"]
 
 
-@pytest.mark.parametrize("bad", ["", "genesis", "sha256:abc", "SHA256:" + "0" * 64, 7])
+@pytest.mark.parametrize("bad", ["", "genesis", "sha256:abc", "SHA256:" + "0" * 64, "sha256:" + "AB" * 32, 7])
 def test_prev_hash_is_a_hash_or_none(bad):
     """Catches a record sealed onto something that can't be a previous record."""
     with pytest.raises(ValueError, match="prev_hash must be a receiptHash"):

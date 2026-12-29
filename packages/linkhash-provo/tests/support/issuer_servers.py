@@ -76,9 +76,12 @@ def lithic_server(fake) -> _Server:
             if parts == ["transactions"] and method == "GET":
                 begin = datetime.fromisoformat(q["begin"].replace("Z", "+00:00")) if q.get("begin") else None
                 found = fake.transactions.list(
-                    card_token=q["card_token"], begin=begin, page_size=int(q.get("page_size", 100))
+                    card_token=q["card_token"],
+                    begin=begin,
+                    page_size=int(q.get("page_size", 50)),
+                    starting_after=q.get("starting_after"),
                 )
-                return json.dumps({"data": _plain(found.data), "has_more": False}), 200
+                return json.dumps({"data": _plain(found.data), "has_more": found.has_more}), 200
             if parts[:1] == ["transactions"] and len(parts) == 2:
                 return json.dumps(_plain(fake.transactions.retrieve(parts[1]))), 200
             if parts[:1] == ["cards"] and len(parts) == 2 and method == "GET":

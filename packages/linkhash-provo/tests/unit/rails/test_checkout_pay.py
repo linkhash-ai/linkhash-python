@@ -5,6 +5,8 @@ credential step or the protocols' own (ucp.tokenize, acp.delegate_payment). Offl
 import asyncio
 import json
 import threading
+import time
+from datetime import datetime
 
 import pytest
 
@@ -14,6 +16,7 @@ import httpx
 from mcp import Client
 from support.acp_merchant import BASE as ACP
 from support.acp_merchant import Merchant
+from support.sdks import CHECKOUT_RAILS
 from support.ucp_business import BASE as UCP
 from support.ucp_business import Business, business_server, instrument
 
@@ -226,7 +229,10 @@ class McpLike:
 
 
 def test_an_acp_checkout_with_the_payment_provider_s_delegated_token():
+    """Catches an allowance wider than the checkout: for more, longer, in another currency, or for another session or
+    merchant."""
     m, seen = Merchant(), []
+    m.currency = "eur"
 
     def route(request):
         seen.append((request.url.path, request.content))
@@ -240,20 +246,31 @@ def test_an_acp_checkout_with_the_payment_provider_s_delegated_token():
         merchant_id="fare-shop",
         limit=50000,  # never more than 500.00, whatever the total
         payment_data={"handler_id": "stripe"},
+        expires_in=600,
     )
+    before = int(time.time())
     p = provo.pay(
         ACP,
         rails=[shop],
         options=provo.acp(cart={"line_items": [{"id": "fares", "quantity": 1}]}, credential=step),
         **block("c1"),
     )
+    after = time.time()
     assert p.receipt is not None
     r = p.receipt.to_dict()
     assert p.rail == "acp" and r["outcome"]["status"] == "settled" and m.completes == 1
-    assert r["intent"]["maxMoney"] == {"amount": "500", "currency": "USD"}  # the allowance, capped
+    assert r["intent"]["maxMoney"] == {"amount": "500", "currency": "EUR"}  # the allowance, capped
     delegated = json.loads(next(c for path, c in seen if path.endswith("/delegate_payment")))
-    assert delegated["payment_method"] == CARD and delegated["allowance"]["checkout_session_id"] == "cs_1"
-    assert (delegated["allowance"]["max_amount"], delegated["allowance"]["reason"]) == (50000, "one_time")
+    assert delegated["payment_method"] == CARD
+    expires = delegated["allowance"].pop("expires_at")
+    assert before + 600 <= datetime.fromisoformat(expires).timestamp() <= after + 600
+    assert delegated["allowance"] == {
+        "reason": "one_time",
+        "max_amount": 50000,
+        "currency": "eur",  # the session's
+        "checkout_session_id": "cs_1",
+        "merchant_id": "fare-shop",
+    }
     completed = json.loads(next(c for path, c in seen if path.endswith("/complete")))
     assert completed["payment_data"] == {
         "handler_id": "stripe",
@@ -323,6 +340,27 @@ def test_a_price_above_the_quoted_price_is_price_exceeded_not_a_policy_s_refusal
     )
     assert r["verdict"] is None and merchant.completes == 0
     assert verify([r], [SIGNER.public_key()]).ok
+
+
+@pytest.mark.parametrize("rail", CHECKOUT_RAILS)
+def test_a_price_quoted_in_one_currency_isn_t_paid_in_another(rail):
+    """Quoted 899 USD, then asked 899 EUR: the number is the same, and the price isn't. Catches the quoted ceiling
+    compared by its number alone."""
+    if rail == "ucp":
+        merchant, at = Business(), UCP
+        shop = ucp_client(merchant)
+        options = provo.ucp(cart=cart(), credential=ucp.tokenize(shop, f"{UCP}/tokenize"))
+    else:
+        merchant, at = Merchant(), ACP
+        shop = _acp_shop(merchant)
+        options = provo.acp(cart={"line_items": [{"id": "fares", "quantity": 1}]}, credential=_acp_step(shop))
+    q = provo.quote(at, rails=[shop], options=options)
+    merchant.currency = "EUR"
+    with pytest.raises(provo.PriceExceeded, match="the price is in EUR, and this payment's ceiling in USD") as stopped:
+        provo.pay(q, rails=[shop], **block("k"))
+    assert stopped.value.payment is not None and stopped.value.payment.receipt is not None
+    o = stopped.value.payment.receipt.to_dict()["outcome"]
+    assert (o["status"], o["error"]["code"]) == ("failed", "price_exceeded") and merchant.completes == 0
 
 
 def test_a_price_within_the_quoted_price_that_a_policy_refuses_stays_policy_blocked():

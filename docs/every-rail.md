@@ -50,7 +50,7 @@ This is the same `provo.setup()` as on x402 alone ([The config: `provo.setup()`]
 
 Line by line, beyond x402's. Getting started explains `agent` and `x402`.
 
-- **`batch_settlement`** adds x402's payment channel on that network, beside the `exact` scheme. A seller whose 402 offers it is paid by voucher, from one deposit ([Payment channels](channels.md)).
+- **`batch_settlement`** adds x402's payment channel on that network, beside the `exact` scheme. A seller whose 402 lists it before `exact` is paid by voucher, from one deposit: the SDK takes the first offer it can pay ([Payment channels](channels.md)).
 - **`mpp.tempo`** sets up MPP on Tempo's testnet (chain 42431). It names:
   - the payer's key, from an environment variable;
   - the token, pathUSD;
@@ -59,7 +59,7 @@ Line by line, beyond x402's. Getting started explains `agent` and `x402`.
   - what an MPP session made from it may lock up in escrow.
 - **`ucp`** names your platform's UCP profile, sent as `UCP-Agent`, and the transports you check out over: REST, and a business's MCP endpoint.
 - **`max_amount_per_payment`** on `ucp`, `acp` and `card` is each checkout and card rail's own cap per payment. It applies on every payment handler, and is decided before any credential is asked for. Here it is 100 USD, and 100 in any other currency (`"default"`).
-  - **Provo's default is 100,** in whatever currency the payment is in. It's what a rail gets when its config sets no cap, as if `{"default": "100"}` were written there. Set your own, or `false` to turn a rail's cap off.
+  - **Provo's default is 100,** in whatever currency the payment is in. It's what a rail gets when its config sets no cap, as if `{"default": "100"}` were written there. Set your own, or `false` to turn a rail's cap off. A cap that names currencies but no `"default"` keeps 100 for the others.
   - **A default is logged each time it's used,** with the currency, since 100 is a different sum in each. 100 USD, 100 JPY and 100 KWD are far apart. Name the currencies you pay in to keep the default from being used.
 - **`stripe`** is the agent's Stripe account, for every rail it takes part in.
   - `shared_payment_tokens` is UCP's and ACP's credential step. For each checkout, it issues a token from your account to the business's Stripe profile, at the checkout's total.
@@ -68,7 +68,7 @@ Line by line, beyond x402's. Getting started explains `agent` and `x402`.
   - The card rail's other fields, such as a cardholder Provo may issue cards for and Lithic's section, are on [the cards page](rails/cards.md#from-a-config).
 - **Your own credential step** takes the config's place for a checkout. Give it in code, as `credential=`. It can be a payment handler's tokenizer (`ucp.tokenize`), ACP's `delegate_payment`, or your credential provider's ([ACP](rails/acp.md), [UCP](rails/ucp.md)). Sending a card's details is your code, never a setting.
 
-Before it runs, set up the receipt key and `keys/evm.key` as on x402 alone. Set the environment variables it names, `TEMPO_PRIVATE_KEY` and `STRIPE_TEST_KEY`. Each rail's SDK must be installed ([Install](getting-started.md#install)). A rail whose SDK isn't installed raises `ImportError` at `setup()`, saying what to install.
+Before it runs, set up the receipt key and `keys/evm.key` as on x402 alone. Set the environment variables it names, `TEMPO_PRIVATE_KEY` and `STRIPE_TEST_KEY`. Each rail's SDK must be installed ([Install](getting-started.md#install)). A rail whose SDK isn't installed raises `ImportError` at `setup()`, saying what to install. UCP's MCP SDK is the exception: it is asked for at the first checkout over MCP.
 
 **Sync and async, on every rail.** The sync clients are made once and kept:
 
@@ -76,11 +76,11 @@ Before it runs, set up the receipt key and `keys/evm.key` as on x402 alone. Set 
 - `rails.ucp` and `rails.acp`, each an `httpx.Client`;
 - `rails.cards`, as `{"stripe": …}`, holding what `card.stripe.attach()` returns.
 
-The async clients are x402's httpx client, MPP's, and the checkouts'. They are made for each `apay` or `aquote` call, and closed when it ends. Each `pay()` with these rails makes them too, since it runs `apay()` to completion.
+The async clients are x402's httpx client, MPP's, and the checkouts'. They are made for each `apay` or `aquote` call, and closed when it ends. Each `pay()` or `quote()` with these rails makes them too, and runs them to completion. Only a card has no async client.
 
 x402's and MPP's async clients send through the transports of `setup(…, connections=…)` when you give one, so connections to sellers stay open between calls ([Sync and async](getting-started.md#the-config-provosetup)).
 
-MPP has no sync client of its own. `pay()` with rails from `setup()` pays it all the same, through `apay()`. Only a sync client you attach yourself can't. Cards are sync only.
+MPP has no sync client of its own. `pay()` with rails from `setup()` pays it all the same, beside a card in one `options=` list too. An MPP client you attach yourself is async, so it pays through `apay()` only. Cards are sync only: `apay()` and `aquote()` refuse one with `TypeError`, before asking the merchant anything.
 
 <!-- example:rails-setup -->
 ```python
@@ -131,7 +131,7 @@ One agent pays on five rails under one budget, with every client from the config
 - a hotel at a UCP business;
 - a booking by card.
 
-Each currency's budget is its own, and the USD budget runs out first. So the UCP checkout and the card are refused before anything is signed.
+Each currency's budget is its own, and what is left of the USD budget is less than the next USD payment. So the UCP checkout and the card are refused before anything is signed.
 
 <!-- example:basics-trip -->
 ```python
@@ -185,7 +185,7 @@ def charge(card_id):  # the merchant charges the card (test mode: Stripe's test 
     auth = stripe.v1.test_helpers.issuing.authorizations.create(params={"card": card_id, "amount": 1})
     return stripe.v1.test_helpers.issuing.authorizations.capture(auth.id)
 
-fare = {"line_items": [{"id": "fares", "quantity": 1}]}
+fare = {"line_items": [{"id": "fares", "quantity": 1}], "currency": "usd", "capabilities": {}}
 room = {
     "line_items": [{"item": {"id": "fares"}, "quantity": 1}],
     "payment": {"instruments": [{"id": "card-1", "handler_id": "stripe_payments", "type": "card", "selected": True}]},
@@ -285,6 +285,7 @@ Each client is attached with `policy=`. Here it is none, said outright (`NO_POLI
 import asyncio
 import json
 import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -338,14 +339,31 @@ def keep(p):
     with saved.open("a") as f:
         f.write(json.dumps(receipts[-1]) + "\n")
 
+my_card = {  # the card to delegate, sent to your provider: its number is never recorded
+    "type": "card",
+    "card_number_type": "fpan",
+    "number": "4242424242424242",
+    "exp_month": "12",
+    "exp_year": "2030",
+    "display_card_funding_type": "credit",
+    "display_brand": "visa",
+    "display_last4": "4242",
+    "metadata": {},
+}
+
 def check_out():  # ACP: the session, the delegated token, complete
-    session = shop.post("/checkout_sessions", json={"line_items": [{"id": "fares", "quantity": 1}]}).json()
+    fare = {"line_items": [{"id": "fares", "quantity": 1}], "currency": "usd", "capabilities": {}}
+    session = shop.post("/checkout_sessions", json=fare).json()
     total = next(t["amount"] for t in session["totals"] if t["type"] == "total")
     allowance = {"reason": "one_time", "max_amount": total, "currency": session["currency"]}
-    allowance.update(checkout_session_id=session["id"], merchant_id="fare-shop")
-    token = psp.post("/agentic_commerce/delegate_payment", json={"allowance": allowance}).json()["id"]
+    expires = (datetime.now(UTC) + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    allowance.update(checkout_session_id=session["id"], merchant_id="fare-shop", expires_at=expires)
+    risk = [{"type": "card_testing", "score": 1, "action": "authorized"}]  # your own assessment
+    request = {"payment_method": my_card, "allowance": allowance, "risk_signals": risk, "metadata": {}}
+    token = psp.post("/agentic_commerce/delegate_payment", json=request).json()["id"]
     instrument = {"type": "card", "credential": {"type": "spt", "token": token}}
-    shop.post(f"/checkout_sessions/{session['id']}/complete", json={"payment_data": {"instrument": instrument}})
+    paid_with = {"handler_id": "card_tokenized", "instrument": instrument}
+    shop.post(f"/checkout_sessions/{session['id']}/complete", json={"payment_data": paid_with})
 
 def check_out_ucp():  # UCP: the checkout, a token bound to it, complete
     checkout = business.post("/checkout-sessions", json={"line_items": [{"item": {"id": "fares"}, "quantity": 1}]}).json()

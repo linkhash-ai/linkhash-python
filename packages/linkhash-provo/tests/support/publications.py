@@ -48,7 +48,8 @@ def records(rounds: list[dict], start: int = 1, prev: str = FIRST) -> dict[tuple
 
 def written(publications: list[dict], sent: int | None = None, chain_id: int = 84532) -> dict:
     """What the medium's node answers about these publications. sent: how many transactions the publisher's address
-    has sent (by default, up to the newest publication given)."""
+    has sent (by default, up to the newest publication given). Any other address has sent none, and so had the
+    publisher's at an earlier block than the latest."""
     by_hash = {
         p["transaction"]: {
             "hash": p["transaction"],
@@ -61,6 +62,11 @@ def written(publications: list[dict], sent: int | None = None, chain_id: int = 8
         for p in publications
     }
 
+    count = max((p["position"] for p in publications), default=0) if sent is None else sent
+
+    def sent_by(_method, params):
+        return hex(count if [params[0].lower(), params[1]] == [PUBLISHER, "latest"] else 0)
+
     def block(_method, params):
         n = int(params[0], 16)
         return {"number": hex(n), "timestamp": hex(int(FIRST_BLOCK_AT.timestamp()) + 12 * (n - FIRST_BLOCK))}
@@ -68,6 +74,6 @@ def written(publications: list[dict], sent: int | None = None, chain_id: int = 8
     return {
         "eth_chainId": hex(chain_id),
         "eth_getTransactionByHash": lambda _method, params: by_hash.get(params[0]),
-        "eth_getTransactionCount": hex(max((p["position"] for p in publications), default=0) if sent is None else sent),
+        "eth_getTransactionCount": sent_by,
         "eth_getBlockByNumber": block,
     }

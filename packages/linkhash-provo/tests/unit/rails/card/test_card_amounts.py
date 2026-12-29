@@ -183,3 +183,70 @@ def test_resolve_takes_no_charge_from_before_the_purchase_began():
     r = p.receipt.to_dict()
     assert r["outcome"]["status"] == "pending"
     assert stripe_card.resolve(r, prev_hash=r["receiptHash"], signer=S, stripe_client=client) is None
+
+
+def test_the_smallest_limit_on_the_whole_card_is_what_a_policy_decides():
+    """Of a card's spending limits, the smallest one that holds for every purchase is the most it can charge: 50 USD
+    here. One for some merchant categories only isn't the card's. Catches a purchase decided at another limit: a
+    policy would refuse what it allows, or be told less than the card can charge."""
+    from linkhash.provo import PolicyBlocked, policy
+
+    limits = [
+        {"amount": 50000, "interval": "monthly"},
+        {"amount": 5000, "interval": "per_authorization"},
+        {"amount": 100, "interval": "per_authorization", "categories": ["taxicabs_limousines"]},
+    ]
+    for most, allowed in (("50", True), ("49", False)):
+        issuing, cards = stripe_cards(cardholder=None, policy=policy(policy_id="t", max_per_tx={"USD": most}))
+        cid = issuing.own_card(None, controls={"spending_limits": limits})
+        if allowed:
+            with payment(agent_name="a", idempotency_key="k", prev_hash=None):
+                assert cards.paying_with(cid, merchant="Example Hotel") == {"amount": "50", "currency": "USD"}
+        else:
+            with pytest.raises(PolicyBlocked), payment(agent_name="a", idempotency_key="k", prev_hash=None):
+                cards.paying_with(cid, merchant="Example Hotel")
+
+
+def test_an_authorization_captured_in_parts_settles_at_their_sum():
+    """A merchant may capture one authorization in several parts, and refund some: 10 + 20 USD captured is what was
+    charged, and the refund is money back, not a charge. Catches one part counted alone, or the refund added."""
+    issuing, cards = stripe_cards(cardholder=None)
+    cid = issuing.own_card(200000)
+    with payment(agent_name="a", idempotency_key="k", prev_hash=None) as p:
+        cards.paying_with(cid, merchant="Example Hotel")
+        issuing.charge(cid)
+        issuing.auths[cid][0]["transactions"] = [
+            {"id": "ipi_1", "type": "capture", "amount": -1000},
+            {"id": "ipi_2", "type": "capture", "amount": -2000},
+            {"id": "ipi_3", "type": "refund", "amount": 500},
+        ]
+    r = present(p.receipt).to_dict()
+    assert r["amountSettled"] == {"amount": "30", "currency": "USD"} and r["railDetail"]["captureIds"] == "ipi_1,ipi_2"
+
+
+@pytest.mark.parametrize("issuer", ["stripe", "lithic"])
+def test_an_authorization_that_expired_uncaptured_moved_nothing(issuer):
+    """Catches it left pending for good, its amount held against a budget: once expired it can't be captured."""
+    issuing, stripes = stripe_cards(cardholder=None)
+    issuing.script = "authorized"
+    fake = FakeLithic()
+    card = fake.own_card()
+
+    def expired_on_stripe(card_id):
+        issuing.charge(card_id)
+        issuing.auths[card_id][0]["status"] = "expired"
+
+    def expired_on_lithic(card_id):
+        t = fake.transactions.simulate_authorization(amount=500, descriptor="Example Hotel", pan=card.pan)
+        t.status = "EXPIRED"
+
+    lithics = lithic_card.attach(S, cast("Lithic", fake), policy=NO_POLICY)
+    cards, card_id, charge = {
+        "stripe": (stripes, issuing.own_card(200000), expired_on_stripe),
+        "lithic": (lithics, card.token, expired_on_lithic),
+    }[issuer]
+    with payment(agent_name="a", idempotency_key="k", prev_hash=None) as p:
+        cards.paying_with(card_id, merchant="Example Hotel")
+        charge(card_id)
+    r = present(p.receipt).to_dict()
+    assert (r["outcome"]["status"], r["outcome"]["stage"]) == ("failed", "settle") and r["amountSettled"] is None

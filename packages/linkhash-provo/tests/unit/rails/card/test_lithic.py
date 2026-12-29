@@ -5,14 +5,17 @@ simulations do. Each ending becomes the right receipt, in one chain that CardChe
 import json
 import logging
 import time
-from datetime import UTC, datetime
-from typing import TYPE_CHECKING, cast
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from typing import cast
 
 import pytest
 
 pytest.importorskip("lithic", reason="install with: uv run --group rails ...")
 
+from lithic import Lithic
 from support.clock import into_the_next_second
+from support.issuer_servers import lithic_server
 from support.lithic_sandbox import FakeLithic
 from support.values import present
 
@@ -20,15 +23,19 @@ from linkhash.provo import NO_POLICY, LocalSigner, Money, payment, verify
 from linkhash.provo.rails.card import CardChecks
 from linkhash.provo.rails.card.lithic import attach, money_back, resolve
 
-if TYPE_CHECKING:
-    from lithic import Lithic
-
 KEY = LocalSigner(bytes(range(32)))
 
 
-def sdk(fake: FakeLithic) -> "Lithic":
+def sdk(fake: FakeLithic) -> Lithic:
     """The in-memory Lithic, where a test made its own: as the client attach() takes."""
     return cast("Lithic", fake)
+
+
+@contextmanager
+def over_http(fake: FakeLithic, key: str = "offline"):
+    """Lithic's own SDK, with the in-memory Lithic behind its REST API: its lists come in pages."""
+    with lithic_server(fake) as server, Lithic(api_key=key, base_url=server.url) as client:
+        yield client
 
 
 @pytest.fixture
@@ -377,13 +384,13 @@ def test_an_open_authorization_waits_for_its_capture_window():
 
 
 def test_a_settled_purchase_names_every_authorization_and_capture():
-    """Catches the capture ids, the captured total or the merchant's network id left out of railDetail, or the id
-    lists cut at anything but 256 characters."""
+    """Catches the capture ids, the captured total or the merchant's network id left out of railDetail, or an id of a
+    long list cut or left out."""
     lithic = FakeLithic()
     card = lithic.own_card(limit_minor=0)
 
     def eight(c):
-        for _ in range(8):  # 8 tokens of 36 characters: past 256 once joined
+        for _ in range(8):  # 8 tokens of 36 characters: past what a single value may hold
             charge(lithic, 100, clear=100)(c)
 
     r, _ = buy(attach(KEY, sdk(lithic), policy=NO_POLICY), card, eight)
@@ -392,9 +399,47 @@ def test_a_settled_purchase_names_every_authorization_and_capture():
     captures = [e.token for t in sorted(lithic.txs.values(), key=lambda t: t.created) for e in t.events[1:]]
     assert r["amountSettled"] == {"amount": "8", "currency": "USD"} and x["capturedMinor"] == 800
     for listed, every in ((x["authorizationIds"], ids), (x["captureIds"], captures)):
-        whole = listed.split(",")[:-1]  # the last one is cut at 256 characters
-        assert len(listed) == 256 and len(whole) == 6 and set(whole) <= set(every)  # 6 × 37 < 256 < 7 × 37
+        assert listed.split(",") == every
     assert x["merchantNetworkId"] == "ACQ-1"
+
+
+def test_a_pending_purchase_of_many_charges_resolves(lithic):
+    """Catches a purchase whose charges can't all be read again from its receipt, which would stay pending for good."""
+    card = lithic.own_card(limit_minor=0)
+    held, _ = buy(attach(KEY, lithic, policy=NO_POLICY), card, lambda c: [charge(lithic, 100)(c) for _ in range(8)])
+    assert held["outcome"]["status"] == "pending"
+    for token in list(lithic.txs):
+        lithic.transactions.simulate_clearing(token=token)
+    done = present(resolve(held, prev_hash=held["receiptHash"], signer=KEY, lithic_client=lithic)).to_dict()
+    assert done["outcome"]["status"] == "settled" and done["amountSettled"] == {"amount": "8", "currency": "USD"}
+    assert verify([held, done], [KEY.public_key()], checks=[CardChecks()]).ok
+
+
+def test_every_page_of_a_card_s_charges_is_counted(lithic):
+    """Catches a purchase counted from Lithic's first page of 100 charges."""
+    with over_http(lithic) as client:
+        r, _ = buy(
+            attach(KEY, client, policy=NO_POLICY),
+            lithic.own_card(limit_minor=0),
+            lambda c: [charge(lithic, 100, clear=100)(c) for _ in range(120)],
+        )
+    assert r["railDetail"]["authorizations"] == 120
+    assert r["amountSettled"] == {"amount": "120", "currency": "USD"}
+
+
+def test_a_refund_long_after_its_purchase_is_found(lithic):
+    """Catches a refund missed because the card made more than a page of transactions since."""
+    bought = datetime.now(UTC)
+    lithic.at = bought
+    card = lithic.own_card(limit_minor=0)
+    with over_http(lithic) as client:
+        r, _ = buy(attach(KEY, client, policy=NO_POLICY), card, charge(lithic, 1000, clear=1000))
+        lithic.at = bought + timedelta(seconds=1)
+        lithic.transactions.simulate_return(amount=300, descriptor="Example Air", pan=card.pan)
+        for _ in range(120):
+            charge(lithic, 100, merchant="Elsewhere", clear=100)(card)
+        found = money_back(r, receipts=[r], lithic_client=client)
+    assert [(m.kind, present(m.amount)["amount"]) for m in found] == [("refund", "3")]
 
 
 def test_a_capture_of_nothing_settles_nothing():
@@ -480,6 +525,58 @@ def test_a_card_whose_charges_can_t_be_read_isn_t_used():
         "validation_failed",
         "no card was issued",
     )
+
+
+def test_a_card_whose_earlier_charges_can_t_be_read_isn_t_handed_over():
+    """The same for a card the agent issued itself (paying_with). Catches it handed over all the same: a charge from
+    before the block would then count as this purchase's."""
+    lithic = FakeLithic()
+    card, handed = lithic.own_card(), []
+    lithic.fails_to_list = _lithic_error("APIConnectionError")
+    with (
+        payment(agent_name="a", idempotency_key="k", prev_hash=None) as p,
+        pytest.raises(RuntimeError, match="couldn't read card"),
+    ):
+        handed.append(attach(KEY, sdk(lithic), policy=NO_POLICY).paying_with(card.token, merchant="Example Air"))
+    assert handed == [] and p.receipt is None
+
+
+def test_a_charge_that_can_t_be_read_leaves_the_purchase_open():
+    """Lithic can't be read when the block ends, or when it's resolved: the card was charged, so the purchase stays
+    pending until it can be. Catches it recorded as cancelled, as if nobody had charged the card."""
+    lithic = FakeLithic()
+    card = lithic.own_card()
+
+    def charged_as_lithic_goes_down(c):
+        charge(lithic, 500, clear=500)(c)
+        lithic.fails_to_list = _lithic_error("APIConnectionError")
+
+    r, _ = buy(attach(KEY, sdk(lithic), policy=NO_POLICY), card, charged_as_lithic_goes_down)
+    assert r["outcome"]["status"] == "pending" and r["outcome"]["pendingReason"] == "counterparty"
+    assert resolve(r, prev_hash=r["receiptHash"], signer=KEY, lithic_client=sdk(lithic)) is None  # still down
+    lithic.fails_to_list = None
+    done = present(resolve(r, prev_hash=r["receiptHash"], signer=KEY, lithic_client=sdk(lithic))).to_dict()
+    assert done["outcome"]["status"] == "settled" and done["amountSettled"] == {"amount": "5", "currency": "USD"}
+
+
+def test_an_earlier_purchase_s_refund_isn_t_this_one_s_charge(lithic, slept):
+    """A refund lands on the card while a purchase is open, and nobody charges it. Catches the refund counted as the
+    purchase's charge: settled, for money that came back."""
+
+    def refunded(c):
+        lithic.transactions.simulate_return(amount=500, descriptor="Example Air", pan=c.pan)
+
+    r, _ = buy(attach(KEY, lithic, policy=NO_POLICY), lithic.own_card(), refunded)
+    assert r["outcome"]["status"] == "cancelled" and r["amountSettled"] is None
+
+
+def test_a_card_is_issued_on_the_account_you_name(lithic, slept):
+    """Catches account= dropped, so that the card spends from the program's own account."""
+    account = "b68b7424-aa69-4cbc-a946-30d90181b621"
+    cards = attach(KEY, lithic, policy=NO_POLICY, issuing=True, account=account)
+    with payment(agent_name="a", idempotency_key="k", prev_hash=None):
+        issued = cards.issue(Money("12.00", "USD"), merchant="Example Air")
+    assert lithic.cards_[issued.id].account_token == account
 
 
 @pytest.mark.parametrize(

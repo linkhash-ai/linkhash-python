@@ -439,7 +439,7 @@ class EngineStandIn:
     def _evaluate(self, fingerprint: str, body) -> dict:
         if not isinstance(body, dict):
             raise Refused(400, "the request is a JSON object", "bad_request")
-        if "domain" in body:  # the engine takes the domain from the capability: a caller never picks its policy
+        if "domain" in body:
             raise Refused(400, "a request names no domain", "bad_request")
         if set(body) - EVALUATE:
             raise Refused(400, f"a request has only: {', '.join(sorted(EVALUATE))}", "bad_request")

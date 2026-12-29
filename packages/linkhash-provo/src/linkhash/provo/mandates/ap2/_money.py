@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, localcontext
 from typing import TYPE_CHECKING, cast
 
-from ..._adapters.block._receipts import iso_decimals
+from ..._internal.block._receipts import iso_decimals
 from ...spec.models import EXACT
 
 if TYPE_CHECKING:

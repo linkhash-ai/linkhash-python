@@ -137,7 +137,7 @@ class Issuer(Protocol):
         ...
 
     def refunds(self, settled: dict, receipts: list[dict]) -> list[tuple[str, int]]:
-        """Read the merchant's refunds of a settled receipt's charge.
+        """Read the merchant's refunds of a settled receipt's charges.
 
         Args:
             settled: The settled receipt, as a dict.
@@ -149,7 +149,7 @@ class Issuer(Protocol):
         ...
 
     def disputes(self, settled: dict) -> list[tuple[str, str, int | None]]:
-        """Read the disputes (chargebacks) on a settled receipt's charge.
+        """Read the disputes (chargebacks) on a settled receipt's charges.
 
         Args:
             settled: The settled receipt, as a dict.

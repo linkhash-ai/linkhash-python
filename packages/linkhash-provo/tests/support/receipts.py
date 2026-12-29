@@ -51,6 +51,8 @@ def whole(body: dict) -> dict:
     for name, keys in OR_NULL.items():
         if isinstance(out.get(name), dict):
             out[name] = {**dict.fromkeys(keys), **out[name]}
+    if "attemptNo" not in (body.get("attempt") or {}):  # which try it was, from 1: never null
+        out["attempt"]["attemptNo"] = 1
     if out["intent"]["to"] is None:
         out["intent"]["to"] = {"url": None}
     given_times = body.get("timestamps")

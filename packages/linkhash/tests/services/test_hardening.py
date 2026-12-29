@@ -38,6 +38,26 @@ def test_threads_that_first_ask_for_the_key_together_make_one_key(tmp_path):
     assert len(set(made)) == 1 and made[0] == keys.key().public_key().public_bytes(*RAW)
 
 
+def test_a_process_that_finds_another_making_the_key_waits_for_it(tmp_path):
+    """Another process holds the key file's lock while it makes the key: here, a lock held on it by hand, which holds
+    off a thread of this process as it would another one. Catches a key made without waiting: two processes started
+    together would each make one, and one of them sign with a key the file no longer holds."""
+    fcntl = pytest.importorskip("fcntl")  # Windows has none, and the library no lock there
+    path, made = tmp_path / "instance.json", []
+    other = os.open(tmp_path / "instance.json.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        waiting = threading.Thread(target=lambda: made.append(KeyFile(path).key()), daemon=True)
+        waiting.start()
+        waiting.join(0.5)
+        assert made == [] and not path.exists()
+        path.write_text(json.dumps({"seed": "11" * 32}))  # the other process made it
+    finally:
+        os.close(other)  # which lets the lock go
+    waiting.join(30)
+    assert [key.private_bytes_raw().hex() for key in made] == ["11" * 32]
+
+
 @pytest.mark.parametrize("held", ["not json", "[]", '{"seed": "zz"}', '{"seed": 7}', '{"seed": "' + "11" * 31 + '"}'])
 def test_a_file_that_isn_t_a_key_file_is_refused_and_left_as_it_is(tmp_path, held):
     path = tmp_path / "instance.json"

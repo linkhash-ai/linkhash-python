@@ -15,6 +15,18 @@ class NotFoundError(Exception):
     pass
 
 
+class Page:
+    """One page of a list, as lithic-python hands it: `data` is this page's alone, and iterating reads the rest too."""
+
+    def __init__(self, data, after=None):
+        self.data, self.has_more, self._after = data, after is not None, after
+
+    def __iter__(self):
+        yield from self.data
+        if self._after is not None:
+            yield from self._after(self.data[-1].token)
+
+
 class FakeLithic:
     def __init__(self, lag: float = 0.0):
         self.declines: tuple[str, list[str]] | None = None  # (result, detailed_results) it declines the next with
@@ -167,7 +179,9 @@ class _Disputes:
     def list(self, *, transaction_tokens=(), page_size=None):
         if transaction_tokens and page_size is not None:  # as Lithic answers (400)
             raise ValueError("page_size cannot be specified when transaction_tokens is specified")
-        return NS(data=[d for d in self.f.disputes_ if d.transaction_token in transaction_tokens])
+        if len(transaction_tokens) > 50:  # likewise
+            raise ValueError("transaction_tokens cannot be longer than 50")
+        return Page([d for d in self.f.disputes_ if d.transaction_token in transaction_tokens])
 
     def add(self, transaction_token, status, amount):
         """A dispute on a transaction, as Lithic lists it (NEW, SUBMITTED, CASE_WON, CASE_CLOSED, ...)."""
@@ -184,7 +198,7 @@ class _AuthRules:
         """The auth rules bound to the card, as Lithic lists them (one page)."""
         if self.f.fails_to_list_rules is not None:
             raise self.f.fails_to_list_rules
-        return NS(data=[r for r in self.f.rules if card_token is None or card_token in r.card_tokens], has_more=False)
+        return Page([r for r in self.f.rules if card_token is None or card_token in r.card_tokens])
 
     def retrieve(self, auth_rule_token):
         if self.f.fails_to_read_rule is not None:
@@ -229,6 +243,7 @@ class _Cards:
         if key is not None and key in self.f.by_key:
             return self.f.cards_[self.f.by_key[key]]
         card = self.f._new_card(spend_limit, spend_limit_duration, state, memo)
+        card.account_token = account_token or card.account_token
         if key is not None:
             self.f.by_key[key] = card.token
         return card
@@ -245,7 +260,7 @@ class _Transactions:
     def __init__(self, fake):
         self.f = fake
 
-    def list(self, *, card_token, begin=None, page_size=100):
+    def list(self, *, card_token, begin=None, page_size=50, starting_after=None):
         if self.f.fails_to_list is not None:
             raise self.f.fails_to_list
         found = [
@@ -254,7 +269,14 @@ class _Transactions:
             if t.card_token == card_token and self.f._visible(t) and (begin is None or t.created >= begin)
         ]
         newest = sorted(found, key=lambda t: (t.created, t.made), reverse=True)  # Lithic's order: newest first
-        return NS(data=newest[:page_size], has_more=False)
+        if starting_after is not None:
+            newest = newest[[t.token for t in newest].index(starting_after) + 1 :]
+        size = min(page_size, 100)  # Lithic's largest page
+
+        def after(token):
+            return self.list(card_token=card_token, begin=begin, page_size=page_size, starting_after=token)
+
+        return Page(newest[:size], after if len(newest) > size else None)
 
     def retrieve(self, token):
         t = self.f.txs.get(token)

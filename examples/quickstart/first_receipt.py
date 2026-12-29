@@ -39,7 +39,7 @@ p = provo.pay(url, idempotency_key=f"quickstart-{len(saved) + 1}", prev_hash=las
 with receipts.open("a") as f:  # every receipt the call made, paid or not
     for r in p.receipts:
         f.write(json.dumps(r.to_dict()) + "\n")
-p.raise_for_status()  # it failed: PaymentNotSettled, and p.receipt.error says why
+p.raise_for_status()  # PaymentNotSettled: p.receipt.status says failed or unknown, p.receipt.error what to do
 assert p.receipt is not None  # its seller asks to be paid, so the payment made one
 print(p.response.json()["forecast"])
 print(p.receipt.status, p.receipt.receipt_hash)

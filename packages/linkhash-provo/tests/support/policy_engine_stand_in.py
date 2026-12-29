@@ -8,15 +8,14 @@ What policy(url=…) and the library's policy engine client talk to in tests.
     engine.close()
 
 A payment is the action {rail, intent, offer}, done with an instrument as its capability; its hash is the intent and
-offer's, and an ask is tied to its intent (without its mandate) and rail, not to its offer. Its rules, each a switch:
-limit (refuse a payment over it), ask_over (ask a person about a payment over it), and the core stand-in's refuse. Its
+offer's, and an ask still stands when the seller quotes again. Its rules, each a switch: limit (refuse a payment over
+it), ask_over (ask a person about a payment over it), and the core stand-in's refuse. Its
 tokens name the agent's receipt key (agentFp), the payment's intentHash and instrument, and what an allow counts.
 approved: each payment it counted, as (decision id, amount, currency).
 """
 
 from decimal import Decimal
 
-from linkhash.core import canonicalize, sha256_hex_prefixed
 from service_stand_ins.engine import EngineStandIn, Refused
 
 from linkhash.provo.spec.tokens import intent_hash
@@ -36,6 +35,7 @@ class PolicyEngine(EngineStandIn):
         self.instruments = instruments or {"research-wallet": {"rails": ["x402"], "reference": dict(WALLET)}}
         self.limit: str | None = None
         self.ask_over: str | None = None
+        self.names_payment: str | None = None  # the payment's hash its tokens name, in place of the one it was asked
         super().__init__(capabilities=tuple(self.instruments), **settings)
 
     def check_action(self, action: dict) -> None:
@@ -49,8 +49,7 @@ class PolicyEngine(EngineStandIn):
         return intent_hash(action["intent"], action.get("offer"))
 
     def bound(self, action: dict) -> str:
-        intent = {k: v for k, v in action["intent"].items() if k not in ("mandateRef", "mandate")}
-        return sha256_hex_prefixed(canonicalize({"intent": intent, "rail": action["rail"]}))
+        return str(action["intent"].get("to"))  # enough for a test: whom it pays
 
     def capability_of(self, named, action: dict) -> str:
         found = named if isinstance(named, str) else None
@@ -84,4 +83,4 @@ class PolicyEngine(EngineStandIn):
         return {"amount": format(self._amount(action), "f"), "currency": str(money.get("currency"))}
 
     def more_claims(self, action: dict, hashed: str, capability: str) -> dict:
-        return {"intentHash": hashed, "instrument": capability, "agentFp": self.receipt_key_fp}
+        return {"intentHash": self.names_payment or hashed, "instrument": capability, "agentFp": self.receipt_key_fp}

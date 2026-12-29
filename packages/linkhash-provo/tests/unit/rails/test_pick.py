@@ -791,3 +791,14 @@ def test_an_offer_expiry_outside_the_years_utc_reads_is_left_to_the_seller(selle
     odd = dataclasses.replace(q, offer={**q.offer, "expires": expires})
     p = pay(odd, rails=via, **_trip(f"odd-expiry-{expires[:4]}"))
     assert p.receipt is not None and p.receipt.status == "settled"
+
+
+def test_a_quote_whose_offer_has_expired_isn_t_paid(seller):
+    """Catches pay(q) signing terms the seller no longer holds to."""
+    via = _via("x402", sync=True)
+    q = quote(seller.url, rails=via)
+    assert q.offer is not None
+    old = dataclasses.replace(q, offer={**q.offer, "expires": "2020-01-01T00:00:00Z"})
+    with pytest.raises(provo.QuoteNotPayable, match="has expired"):
+        pay(old, rails=via, **_trip("expired"))
+    assert seller.paid == 0

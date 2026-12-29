@@ -6,9 +6,9 @@ from typing import TYPE_CHECKING
 
 from linkhash.core.signing import RecordSigner
 
-from ..._adapters._checkout import _unknown, unsent
-from ..._adapters.block._receipts import block_receipt, fiat
-from ..._adapters.block._refusing import refused_outcome
+from ..._internal._checkout import _unknown, agreed, unsent
+from ..._internal.block._receipts import block_receipt, fiat
+from ..._internal.block._refusing import refused_outcome
 from ...spec.outcome import ErrorCode, FinalityClass, Outcome, Stage, Status
 from ...spec.receipt import Receipt, allowed_detail
 from .._logged import logged
@@ -16,7 +16,7 @@ from ._common import DEBUG_DETAIL_KEYS, RAIL, RAIL_DETAIL_KEYS
 from ._outcome import _message, _offer, checkout_outcome
 
 if TYPE_CHECKING:
-    from ..._adapters.block._block_state import BlockState
+    from ..._internal.block._block_state import BlockState
 
 
 class _Receipts:
@@ -25,6 +25,16 @@ class _Receipts:
     signer: RecordSigner  # the attachment's: its key, its transport (rest or mcp), the finality you gave
     transport: str
     finality: dict
+
+    @staticmethod
+    def _forget_answer(state: BlockState) -> None:
+        state.ucp.reply = None
+
+    @staticmethod
+    def _forget_checkout(state: BlockState) -> None:
+        state.ucp.reply = state.ucp.session = None  # its id and URL are kept apart
+
+    forgets = (_forget_answer, _forget_checkout)
 
     def finish_block(self, state: BlockState, error: BaseException | None) -> Receipt | None:
         checkout = state.ucp.session or {}
@@ -46,7 +56,7 @@ class _Receipts:
             mcpErrorCode=state.ucp.mcp_code,
         )
         offer = _offer(checkout, detail)
-        outcome = self._outcome(state, reply, offer, detail, error)
+        outcome = self._outcome(state, reply, agreed(state, offer), detail, error)
         # whom: the business, by the origin it answers at (its session's URL over REST; over MCP, the business
         # the session was attached for; else its order's, which a completed checkout links to)
         business = _origin(state.ucp.session_url) or state.ucp.business or _origin(detail.get("orderUrl"))

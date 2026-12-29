@@ -3,6 +3,7 @@ copies its counts, at once, under a lock it holds for nothing else; its rules or
 outside the lock, and any answer but allow gives the amount back. A payment's end swaps its hold for what its receipt
 counts. Offline, on x402 (a stub seller; the SDK signs locally)."""
 
+import asyncio
 import contextvars
 import threading
 from decimal import Decimal
@@ -235,17 +236,19 @@ def test_a_shadow_answer_never_refuses_even_with_its_key_running(seller):
 
 def test_payments_running_at_once_count_toward_the_daily_cap(seller):
     """A payment still running counts toward max_per_day as it does toward the budget: a second payment is refused
-    while the first holds the day's last room."""
+    while the first holds the day's last room, and left says there is none. Catches either one forgetting what runs."""
     seller.gate = threading.Barrier(2, timeout=WAIT)  # the first's paid request waits here, decided and held
     signal, done = Answers(Decision("allow")), {}
     daily = policy(policy_id="daily", max_per_day={"USDC": "0.01"}, receipts=[])
     first = elsewhere(seller.url, "k1", done, policy(policy_id="signal", decider=signal), daily)  # daily decides first
     assert signal.given.wait(WAIT)  # so daily holds the first's amount by now
     second = pay(seller.url, "k2", daily)
+    while_running = (daily.spent, daily.held, daily.left)
     seller.gate.wait()
     first.join(WAIT)
     assert second.receipt is not None
     assert present(deciding(second.receipt.to_dict()["verdict"]))["reasons"] == ["daily_cap", "remaining:0"]
+    assert while_running == ({}, {"USDC": "0.01"}, {"USDC": "0"})
     assert done["k1"].receipt.status == "settled" and seller.paid == 1
     assert (daily.spent, daily.held, daily.left) == ({"USDC": "0.01"}, {}, {"USDC": "0"})
 
@@ -318,3 +321,47 @@ def test_a_decision_stopped_midway_leaves_nothing_held(seller):
     again = pay(seller.url, "k1", budget)  # the same key pays again
     assert again.receipt is not None
     assert again.receipt.status == "settled" and budget.left == {"USDC": "0.04"}
+
+
+def test_a_payment_canceled_while_its_engine_decides_leaves_nothing_held(seller):
+    """The same on an event loop: the task is canceled while its engine is awaited, and both the policy that had
+    allowed the payment and the one deciding give the amount back. Catches either keeping its hold."""
+    from eth_account import Account
+    from x402 import x402Client
+    from x402.mechanisms.evm.exact import register_exact_evm_client
+    from x402.mechanisms.evm.signers import EthAccountSigner
+
+    from linkhash.provo.rails.x402 import attach
+
+    async def canceled():
+        asked, held = asyncio.Event(), []
+
+        class Waits:
+            def decide(self, request):
+                raise AssertionError("an event loop awaits adecide()")
+
+            async def adecide(self, request):
+                held.append((budget.held, waits.held))
+                asked.set()
+                await asyncio.Event().wait()  # never answers
+
+        budget = policy(policy_id="budget", budget={"USDC": "0.05"}, receipts=[])
+        waits = policy(policy_id="waits", decider=Waits())
+        client = x402Client()
+        register_exact_evm_client(client, EthAccountSigner(Account.create()))
+        http = attach(SIGNER, client, policy=[budget, waits])
+
+        async def paying():
+            with payment(agent_name="research-agent", idempotency_key="k1", prev_hash=None):
+                await http.get(seller.url)
+
+        task = asyncio.create_task(paying())
+        await asyncio.wait_for(asked.wait(), WAIT)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return held, budget, waits
+
+    held, budget, waits = asyncio.run(canceled())
+    assert held == [({"USDC": "0.01"}, {"USDC": "0.01"})]  # while it was deciding
+    assert (budget.held, waits.held, seller.paid) == ({}, {}, 0)

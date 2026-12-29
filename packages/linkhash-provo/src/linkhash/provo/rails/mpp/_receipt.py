@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING, cast
 
 from linkhash.core.signing import RecordSigner
 
-from ..._adapters.block._deciding import decide, local_decision
-from ..._adapters.block._receipts import block_receipt, money
-from ..._adapters.block._refusing import refused_outcome
+from ..._internal.block._deciding import decide, local_decision
+from ..._internal.block._receipts import block_receipt, money
+from ..._internal.block._refusing import refused_outcome
 from ...spec._ids import new_decision_id
 from ...spec.models import Money
 from ...spec.outcome import ErrorCode, FinalityClass, Outcome, PendingReason, Stage, Status
@@ -20,7 +20,7 @@ from ._common import DEBUG_DETAIL_KEYS, RAIL, RAIL_DETAIL_KEYS, Tokens, _unknown
 from ._outcome import answered, paid, problem_outcome, problem_type, refusal
 
 if TYPE_CHECKING:
-    from ..._adapters.block._block_state import BlockState
+    from ..._internal.block._block_state import BlockState
     from ._common import ChallengeLike
     from ._session import _Session
 
@@ -31,6 +31,13 @@ class _Receipts(Tokens):
     """Writes a block's receipt from what `attach()`'s hooks recorded. Mixed into the attachment."""
 
     signer: RecordSigner  # the attachment's key
+
+    @staticmethod
+    def _forget_answer(state: BlockState) -> None:
+        state.paid, state.receipt, state.problem, state.status_code = False, None, None, None
+        state.fresh_challenge = None
+
+    forgets = (_forget_answer,)
 
     def finish_block(self, state: BlockState, error: BaseException | None) -> Receipt | None:
         challenge = state.challenge
@@ -226,6 +233,8 @@ def _session_receipt(
         symbol, decimals = owner.token_of(challenge)
         amount = money(step["deposit"], decimals, symbol)
         offer = {**offer, "amount": amount}
+        if state.decided is not None:  # a stale challenge's deposit, retried on a fresh one, was decided on the first
+            detail["challengeId"] = state.decided["offer"]["offerRef"]
         detail.update(amountAtomic=str(step["deposit"]), validBefore=step.get("validBefore"))
     else:
         amount = offer["amount"]

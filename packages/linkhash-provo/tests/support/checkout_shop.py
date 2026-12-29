@@ -2,8 +2,9 @@
 ACP (checkout_sessions) or UCP (checkout-sessions), each session with its own total and
 merchant, and, for UCP, the business's signature on each checkout (ES256), which a test
 can strip or spoil. complete answers: 200 completed | a status code | "lost" (no reply) |
-"unreachable" (no connection: it never arrives) | "html", "empty" or "not-a-checkout" (the order is
-placed, but the 200's body isn't a checkout) | "no-currency" (completed, the reply has no currency).
+"unreachable" (no connection: it never arrives) | "approval" (ACP: a person must approve the order) |
+"html", "empty" or "not-a-checkout" (the order is placed, but the 200's body isn't a checkout) |
+"no-currency" (completed, the reply has no currency).
 A completed session says so when fetched again."""
 
 import base64
@@ -55,6 +56,8 @@ class Shop:
         self.path = "checkout_sessions" if rail == "acp" else "checkout-sessions"
         self.completes, self.cancels, self.done = [], [], set()
         self.complete_with: int | str = 200  # what complete answers: a status, or a way it goes wrong
+        self.cancel_with: int | str = 200  # what cancel answers: 200 canceled, a status, or "completed" (too late)
+        self.reads: str | None = None  # the status its sessions have when fetched; None: ready, or completed once done
         self.signature: dict = {}  # per session: "good" (default with a key), None, or a raw value
 
     def body(self, sid: str, status: str | None = None, order: bool = False) -> dict:
@@ -87,6 +90,10 @@ class Shop:
         parts = [p for p in request.url.path.split("/") if p]
         if parts[-1] == "cancel":
             self.cancels.append(parts[-2])
+            if isinstance(self.cancel_with, int) and self.cancel_with != 200:
+                return httpx.Response(self.cancel_with, json={"type": "processing_error", "code": "x", "message": "no"})
+            if self.cancel_with == "completed":
+                return httpx.Response(200, json=self.body(parts[-2], "completed", order=True))
             return httpx.Response(200, json=self.body(parts[-2], "canceled"))
         if parts[-1] == "complete":
             if self.complete_with == "unreachable":
@@ -95,6 +102,8 @@ class Shop:
             if self.complete_with == "lost":
                 self.done.add(parts[-2])
                 raise httpx.ReadTimeout("no reply", request=request)
+            if self.complete_with == "approval":
+                return httpx.Response(200, json=self.body(parts[-2], "pending_approval"))
             if isinstance(self.complete_with, int) and self.complete_with != 200:
                 return httpx.Response(
                     self.complete_with, json={"type": "invalid_request", "code": "x", "message": "no"}
@@ -112,6 +121,8 @@ class Shop:
                 del body["currency"]
             return httpx.Response(200, json=body)
         sid = parts[-1]
+        if self.reads is not None:
+            return httpx.Response(200, json=self.body(sid, self.reads))
         return httpx.Response(200, json=self.body(sid, "completed", order=True) if sid in self.done else self.body(sid))
 
     def client(self, attach, signer, policy=NO_POLICY, **kw) -> httpx.Client:

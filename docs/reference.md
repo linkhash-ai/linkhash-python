@@ -8,12 +8,13 @@ What you may import, and rely on:
 - **`linkhash.provo`**: every name in its `__all__`. `linkhash.provo.rails.<rail>` (`x402`, `mpp`, `ucp`, `acp`, `card.stripe`, `card.lithic`), `linkhash.provo.mandates.ap2` and `linkhash.provo.spec.<module>`, each through its `__all__`.
 - **`linkhash.core.services`**: an agent's instance at a hosted policy engine, for code that holds it itself: `Instance`, and its key in a `KeyFile` or a store of yours (`InstanceKeys`, `InstanceKey`), such as a KMS's. `policy(url=…, instance_key=…)` takes such a store in place of a file's path. Applications don't need the rest: `policy(url=…)` makes the instance for you, and `vault(url=…, policy=…, instrument=…)` uses that policy's ([the protocol](../specs/linkhash-service-protocol.md)).
 
-Two modules are importable but carry no stability promise: any name in them may change or go in any release. An agent's code shouldn't depend on them:
+Three modules are importable but carry no stability promise: any name in them may change or go in any release. An agent's code shouldn't depend on them:
 
 - **`linkhash.core.services.protocol`**: the rest of the protocol's client, for domain libraries.
 - **`linkhash.provo.services`**: the payments part of the protocol's client: the engine as a payments policy's decider, and helpers that read receipts and chains.
+- **`linkhash.provo.sdk_tables`**: the tables the SDK checker compares with the installed SDKs.
 
-A module or name that starts with an underscore (`linkhash.provo._adapters`, `spec._holds`) is internal: it may change in any release. Each package's `__version__` is its installed version.
+A module or name that starts with an underscore (`linkhash.provo._internal`, `spec._holds`) is internal: it may change in any release. Each package's `__version__` is its installed version.
 
 The library is at 0.x: until 1.0, a minor release (0.2 after 0.1) may change the public API. Each change is in the changelog.
 
@@ -40,26 +41,26 @@ This is what `provo.setup()` reads ([The config: `provo.setup()`](getting-starte
 |---|---|
 | `agent.name` | Required: the agent's name, written to each receipt (`agent.name`). Every client `setup()` makes pays under it |
 | `agent.receipt_signing_key` | Provo's own key, 32 bytes in hex, which signs the receipts and pays nothing. Or `{"signer": "<ref>"}` for one your signer holds (`setup(config, keyed_signer=…)`). Leave it out to pass your own receipt signer: `setup(config, signer=…)` |
-| `agent.principal` | Who the agent acts for, written to every receipt (`principal`). An opaque id such as `"org:acme"`, with no spaces and at most 200 characters. Never a person's name or email, since anyone who reads a receipt sees it. Or `setup(config, principal=…)` |
+| `agent.principal` | Who the agent acts for, written to every receipt (`principal`). An opaque id such as `"org:acme"`: at most 200 printable characters, with no spaces. Never a person's name or email, since anyone who reads a receipt sees it. Or `setup(config, principal=…)` |
 | `receipts.purpose` | How a payment's purpose (`pay(purpose=…)`) is written. `"hash"`, the default, writes it hashed (`intent.purposeHash`), a plain SHA-256 unless `setup(personal=…)` says otherwise. `"raw"` also writes it as written (`intent.purpose`), beside the hash, for anyone who reads the receipt. `setup()` logs a warning when it's `"raw"` |
 | `preferred_rails` | The order `pay()` tries x402 and MPP in, when a seller offers both: `["x402", "mpp"]` unless you say |
 | `x402.max_amount_per_payment` | The x402 SDK's own cap, on the tokens it knows: `"$1"` unless you say, `false` for none |
 | `x402.networks[].network` | Required: the network's CAIP-2 id. `eip155:…` is EVM, `solana:…` Solana, `tvm:…` TON |
 | `x402.networks[].payer_key` | The payer's key, or `{"signer": "<ref>"}` for one your signer holds (`setup(config, keyed_signer=…)`). Leave it out to sign with a signer of yours, one that asks a vault or a KMS: `setup(config, x402_signers={network: signer})` ([Your keys](production.md#your-keys-and-where-they-should-live)) |
-| `x402.networks[].rpc_url` | On EVM, a node for a signer that reads the chain, which Permit2 and EIP-2612 need. On Solana, its RPC |
-| `x402.networks[].assets` | Tokens outside the SDK's tables, each allowed up to its cap: `[{address, symbol, decimals, max_amount_per_payment}]` |
-| `x402.networks[].toncenter_api_key` | TON, with `payer_key`: the signer Provo makes reads the chain through toncenter. A signer of yours reads it itself. It can be `{"signer": "<ref>"}` too |
+| `x402.networks[].rpc_url` | On EVM, a node for a signer that reads the chain, which Permit2 and EIP-2612 need. A vault's wallet reads it too. On Solana, its RPC |
+| `x402.networks[].assets` | Tokens outside the SDK's tables, each allowed up to its own cap: `[{address, symbol, decimals, max_amount_per_payment}]`. One with no `max_amount_per_payment` has no cap, since `x402.max_amount_per_payment` covers only the tokens the SDK knows |
+| `x402.networks[].toncenter_api_key` | TON, with `payer_key`: the signer Provo makes reads the chain through toncenter. A vault's TON wallet takes it from here too. A signer of your own reads the chain itself. It can be `{"signer": "<ref>"}` too |
 | `x402.networks[].toncenter_url` | TON, optional: a toncenter v3 API to use in place of toncenter's own for the network, such as a stand-in's (`"http://127.0.0.1:8081/api/v3"`). The signer gets its host |
-| `x402.networks[].batch_settlement` | x402's payment channel on that network, beside `exact`: `deposit_multiplier`, `channel_salt`, `storage_folder` (below) |
-| `mpp.tempo[].chain_id`, `payer_key`, `token_address` | Required: Tempo's chain, the payer's key (or `{"signer": "<ref>"}`, as x402's), and the token's contract |
+| `x402.networks[].batch_settlement` | x402's payment channel on that network, beside `exact`: `deposit_multiplier`, `channel_salt`, `storage_folder` ([Payment channels](channels.md)) |
+| `mpp.tempo[].chain_id`, `payer_key`, `token_address` | Required: Tempo's chain, the payer's key (or `{"signer": "<ref>"}`, as x402's), and the token's contract. With `setup(vault=provo.vault(url=…))` the vault holds the key, so `payer_key` must be left out |
 | `mpp.tempo[].decimals`, `symbol`, `max_amount_per_payment`, `rpc_url` | 6 decimals unless you say; a symbol for a token outside Provo's table; pympp's cap per payment, in the token; its RPC |
-| `mpp.tempo[].session` | What an MPP session may lock up in escrow: `max_deposit`, `top_up_amount` (below) |
+| `mpp.tempo[].session` | What an MPP session may lock up in escrow: `max_deposit`, `top_up_amount` ([Payment channels](channels.md)) |
 | `ucp.platform_profile_url` | Your platform's UCP profile, sent as `UCP-Agent` |
 | `ucp.transports` | `["rest"]` unless you say. With `"mcp"`, `await provo.apay(endpoint, rails=rails, options=provo.ucp(cart=…, transport="mcp"), …)` checks out at a business's MCP endpoint, and `discover` offers the endpoints its profile names. It pays the endpoint's origin, or `merchant=` (the business's URL) when its MCP server is elsewhere |
 | `ucp.business_public_keys` | The business's public keys (its profile's `keys[]`), or a JSON file of them. Its signed checkouts are checked (UCP's AP2 extension) |
 | `ucp.finality_by_handler` | How final a completed checkout is, by its instrument's `handler_id`: `{"my_crypto_handler": "irreversible"}`. Any other handler is `reversible_window` |
 | `ucp.timeout_seconds`, `acp.timeout_seconds` | Per call |
-| `ucp.max_amount_per_payment`, `acp.max_amount_per_payment`, `card.max_amount_per_payment` | The rail's own cap per payment, on every handler, decided before any credential is asked for: `{"USD": "100"}`, and `"default"` for any currency it doesn't name. Left out, it is Provo's default, 100, in any currency, and each use of a default is logged with the currency. `false` means no cap |
+| `ucp.max_amount_per_payment`, `acp.max_amount_per_payment`, `card.max_amount_per_payment` | The rail's own cap per payment, on every handler, decided before any credential is asked for: `{"USD": "100"}`, and `"default"` for any currency it doesn't name. The default is 100 unless you write one, also when the whole field is left out, and each use of a default is logged with the currency. `false` means no cap |
 | `stripe` | The agent's Stripe account, for every rail it takes part in: `secret_key`, and optionally `base_url`, a Stripe API to use in place of Stripe's own, such as a stand-in's |
 | `stripe.shared_payment_tokens` | UCP's and ACP's credential step: a Stripe shared payment token for each checkout, from your account. It takes `payment_method_id` (`pm_…`), and optionally `expires_in_seconds` (900). The token is issued to the business's Stripe profile. On UCP, that is the one its `com.stripe.payments` handler names. On ACP, it is `provo.acp(cart=…, merchant="profile_…")` ([ACP](rails/acp.md)) |
 | `stripe.issuing` | Stripe Issuing, for the card rail: `{}` to read your cards. To issue them, `can_issue_cards` (`true`) with `cardholder_id` (`ich_…`), and optionally `financial_account_id` (`fa_…`) |
@@ -86,7 +87,7 @@ This is what `provo.setup()` reads ([The config: `provo.setup()`](getting-starte
 | `x402_signers={network: signer}` | that network's `payer_key` | A signer that asks a vault or a KMS |
 | `keyed_signer=` | the keys the config names as `{"signer": "<ref>"}` | A signer that holds those keys by name, behind the interface every key is held behind (`linkhash.core.signers`), a KMS's for example. The config's own keys are held in a `LocalSigner`, so every rail signs through the interface either way |
 | `mpp_methods=` | `mpp.tempo` | A function that returns your own pympp methods, made for each payment |
-| `auth={"ucp": …, "acp": …}` | nothing | An `httpx.Auth` on that checkout rail's clients, for request signatures or a merchant's API key. It sees the credential step's requests too, and runs from many threads at once, so keep it stateless |
+| `auth={"ucp": …, "acp": …}` | nothing | An `httpx.Auth` on that checkout rail's clients, for request signatures or a merchant's API key. It sees a credential step's requests too when they go through that client. A Stripe token's go through a client of their own, so it doesn't see those. It runs from many threads at once, so keep it stateless |
 | `business_public_keys=` | `ucp.business_public_keys` | A function of the checkout's URL that returns its business's keys, or `None` for no check. It is read once for each payment, so a key the business rotates is picked up |
 | `mcp_client=` | the MCP SDK's `Client(endpoint)` | A function of a business's MCP endpoint that returns your MCP client, with your own transport, headers or auth. `auth=` covers the REST clients only |
 | `connections=` | each call's own connections | A `SellerConnections`, an object with `lent()`, which gives each call's async client an httpx transport. x402's and MPP's async clients send to sellers through it, so connections are kept open between calls and shared between rails. The library keeps no pool: what keeps the connections is yours ([Connections to sellers](production.md#connections-to-sellers)) |
@@ -130,7 +131,7 @@ Most agents need only the first table. Each call links to the section that shows
 | `ucp(*, cart=None, checkout=None, credential=None, profile=None, transport=None, merchant=None, credential_provider=None)` | As `options=`: a UCP checkout to open (`cart=`, with the instrument in `payment.instruments`), or one opened already (`checkout=`, or its quote). `credential=` is your step, else the config's. `transport="mcp"` (with `apay`) checks out at the business's MCP endpoint. Under UCP's AP2 extension, `credential_provider=` is your provider's id, whom the payment mandate is for, and your step is given it: `step(checkout, payment_mandate)` ([A UCP checkout under the user's mandates](mandates.md#a-ucp-checkout-under-the-users-mandates)) | [UCP](rails/ucp.md) |
 | `acp(*, cart=None, checkout=None, credential=None, merchant=None)` | As `options=`: an ACP checkout. `merchant=` is the merchant's Stripe profile (`profile_…`), which the config's Stripe token is issued to. Your own `credential=` step doesn't use it | [ACP](rails/acp.md) |
 | `card(card=None, *, charge, limit=None, merchant=None, keep_open=False)` | As `options=`: the card that pays, or a list of the cards that may, tried one by one with the most locked first. `charge` is your step, in which the merchant charges the card; its answer is `p.response`. With `limit=` (a `Money`), Provo limits the card, or issues one, for this purchase | [Cards](rails/cards.md) |
-| `discover(url, *, rails, …)`, `await adiscover(...)` | Which of your rails can pay this counterparty, in your order. Each is a `RailOffer` with its evidence (`"402"`, `"profile"`, `"caller"`). Pays nothing | [A merchant your agent finds](found-merchants.md) |
+| `discover(url, *, rails, …)`, `await adiscover(...)` | Which of your rails can pay this counterparty: a 402's in your order, else UCP first, then ACP and cards. Each is a `RailOffer` with its evidence (`"402"`, `"profile"`, `"caller"`). Pays nothing | [A merchant your agent finds](found-merchants.md) |
 | `capabilities(rail=None)` | What each rail's adapter supports: a fixed table | [The rails](rails/README.md) |
 | `read_key(ref, *, base=None, where="the key")` | Reads a key, or any secret, from where a reference (a `KeyRef`) says it is: a file, a JSON file's field, or an environment variable, as `setup()` reads the config's own keys. For a config section of your own (`x-…`) | [The config: every field](#the-config-every-field) |
 | `offered_rails(response)` | The rails named by a 402 you already have | [MPP](rails/mpp.md) |
@@ -149,7 +150,7 @@ How `pay()` goes through your options ([Pay on any rail](getting-started.md#pay-
 
 | Object | What it holds |
 |---|---|
-| `p`, the payment | `p.receipts`, `p.receipt` (the last), `p.ok`, `p.raise_for_status()`, `p.response`, `p.checkout`, `p.error`, `p.rail`, `p.channel`, `p.mandate` (the closed AP2 mandate it paid under, in a `mandate()` block, else `None`). `p.receipts` is every receipt the call made, in chain order, so save them all. There is one for each option tried, and a channel's first request makes two. A seller that can't be reached is no payment: there is no receipt (`p.receipts` is empty), `p.error` says what ended it, `p.ok` is false, and `p.raise_for_status()` raises that error. The full table is in [Pay on any rail](getting-started.md#pay-on-any-rail) |
+| `p`, the payment | `p.receipts`, `p.receipt` (the last), `p.ok`, `p.raise_for_status()`, `p.response`, `p.checkout`, `p.error`, `p.rail`, `p.channel`, `p.mandate` (the AP2 presentation it paid under, open and closed, in a `mandate()` block, else `None`). `p.receipts` is every receipt the call made, in chain order, so save them all. There is one for each option tried, and a channel's first request makes two. A seller that can't be reached is no payment: there is no receipt (`p.receipts` is empty), `p.error` says what ended it, `p.ok` is false, and `p.raise_for_status()` raises that error. The full table is in [Pay on any rail](getting-started.md#pay-on-any-rail) |
 | `Receipt` | `.status`, `.error`, `.outcome` (the receipt's `outcome` object as a dict, with its camelCase keys, not an `Outcome`), `.receipt_hash`, `.prev_hash`, `.receipt_id`, `.idempotency_key`, `.to_dict()` (the JSON to save). `.beside` is what `setup(personal=…)` kept beside it, by kind (`{"purpose": …, "mandate": …}`), else `None`. `.full_rail_detail` is the rail's detail in full when the receipt was over 64 KiB and names that detail by its hash alone (`railDetail.omitted`): keep it beside the receipt to show it later. Else `None`. `.replaced(data)` is the same receipt with new data, such as a countersignature added, keeping what is beside it. `SCHEMA_VERSION` is the version receipts are written in, `"prf/1.0"`. The whole receipt: [What the receipt says](concepts.md#what-the-receipt-says) |
 | `Outcome` | `.status`, `.stage`, `.error` (an `OutcomeError`, with its `ErrorCode` and `RetryAction`), `.finality_class` (a `FinalityClass`) and, for a `pending` payment, `.pending_reason` (a `PendingReason`): POV's outcome ([POV](../specs/provo-outcome-vocabulary.md)) |
 | `Quote` | `status` (a `QuoteStatus`), `payable`, `rail`, `offer`, `verdict`, `error`, `allowed`, `alternatives`, `checkout`, `to_dict()` |
@@ -161,7 +162,7 @@ How `pay()` goes through your options ([Pay on any rail](getting-started.md#pay-
 - `policy(...)` is given to `setup()` or to a rail's `attach()` as `policy=` ([Reference](limits.md#reference)).
 - `mandate(...)` is passed to `pay()` as `mandates=`, or opened as a block ([Reference](mandates.md#reference)).
 - `policy(url=…)` is the policy a hosted policy engine holds for the agent, by the engine's address. The library alone reaches it ([A policy engine decides](limits.md#a-policy-engine-decides-policyurl)).
-- `vault(url=…, policy=…, instrument=…)` is the hosted vault that holds the payment keys, and `vault(countersign_url=…, policy=…)` one that checks and countersigns what the agent signs with its own keys. Its policy is `policy(url=…)`'s ([A vault](production.md#your-keys-and-where-they-should-live)).
+- `vault(url=…, policy=…, instrument=…)` is the hosted vault that holds the payment keys and signs for the agent. `vault(countersign_url=…, policy=…)` is one that checks and countersigns what the agent signs with its own keys. `.signs_for_agent` says which it is. After a restart, `.remember_channel(deposit_receipt)` tells it of a payment channel left open, on x402 or MPP, that isn't paid by its id from a store ([Payment channels](channels.md)). `timeout=` is how long to wait for the vault, 5 seconds by default. `send=` is a transport of your own in place of HTTP. `pay_when_unreachable=True`, with `countersign_url` alone, pays while the vault can't be reached. Its policy is `policy(url=…)`'s ([A vault](production.md#your-keys-and-where-they-should-live)). LinkHash's hosted services aren't open yet: [join the waitlist](https://www.linkhash.ai/#join) and we'll notify you when they're ready.
 
 **Checking:**
 
@@ -172,7 +173,7 @@ How `pay()` goes through your options ([Pay on any rail](getting-started.md#pay-
 | `seal(body, prev_hash, signer)` | Links a receipt you built yourself to the one before it, hashes it and signs it, as the rails do. For a rail adapter of your own ([Adding a rail](adding-a-rail.md)) | [Adding a rail](adding-a-rail.md) |
 | `anchor(receipts, signer, *, prev=None)` | The anchor that closes a window of a chain: its next receipts after the last anchor's, in order, under one Merkle root. `signer` is the receipt key that signed the window's last receipt. `prev` is the anchor before it, `None` for the chain's first. Keep what it returns beside the receipts. It raises `ValueError` for an empty window, receipts that aren't consecutive, or a last receipt another key signed | [Anchors](your-chain.md#anchors-so-the-newest-receipts-cant-be-removed-unseen) |
 | `check_written(publications, publisher, rpc_url)` | Whether a chain's publication records were written to their medium as they say. Returns a `Written`, and never raises. [`check_written()` in detail](#check_written-in-detail) | [Publications](your-chain.md#publications-so-nobody-you-included-can-rewrite-it) |
-| `check_on_chain(receipts, *, rpc, toncenter_api_key=None, scan_wallets=True, …)` | Whether each settled payment moved on-chain, and transfers no receipt names: an `OnChainReport` | [Checking receipts](your-chain.md#checking-receipts) |
+| `check_on_chain(receipts, *, rpc, toncenter_api_key=None, scan_wallets=True, …)` | Whether the transaction each settled receipt names moved what it says, and transfers no receipt names: an `OnChainReport`. A payment channel's settled receipts are listed as unchecked | [Checking receipts](your-chain.md#checking-receipts) |
 | `check_chain(receipts, *, issuer_keys, credits=None, mandates=None)` (from `linkhash.provo.mandates.ap2`) | A chain against its AP2 mandates, with the issuers' keys only, and the mandates kept beside the receipts (`mandates={receiptId: presentation}`). A receipt with neither isn't checked, and the report's `unchecked` says so | [What to check, and what Provo can't](mandates.md#what-to-check-and-what-provo-cant) |
 | `check_refunds(receipts, *, stripe_client=None, lithic_client=None, ucp_http=None, acp_orders=None, progress=None)` | What came back after each payment, such as refunds and disputes, read-only: a `RefundReport` | [Money that came back: refunds and disputes](your-chain.md#money-that-came-back-refunds-and-disputes) |
 | `provo pov-conformance MODULE:FUNCTION VECTORS.json…` | Checks a rail adapter's mapping against POV's reference vectors, [`specs/pov-vectors/`](../specs/pov-vectors/). [`provo pov-conformance` in detail](#provo-pov-conformance-in-detail) | [POV §12](../specs/provo-outcome-vocabulary.md#12-versioning-and-governance) |
@@ -182,8 +183,8 @@ How `pay()` goes through your options ([Pay on any rail](getting-started.md#pay-
 
 | Call | What it does | In a program |
 |---|---|---|
-| `rails.resolve(receipt, *, prev_hash)` | Asks the receipt's own rail how it ended, and returns the new receipt, or `None` when the rail can't say yet. Never pays again | [Open receipts: closing them](your-chain.md#open-receipts-closing-them) |
-| `resolve(receipt, *, prev_hash, signer, …)` (each rail's) | The same, rail by rail. x402's (`config=X402Config(…)`) and MPP's (`config=MPPConfig(…)`) read the chain. x402's takes `rpc` (`{CAIP-2 network: RPC URL}`), `toncenter_api_key`, `toncenter_url` (a toncenter v3 API in place of toncenter's own), `log_window_blocks` (100, since public nodes cap `eth_getLogs` ranges) and `assets`. MPP's takes `rpc`, `log_range` and `assets`. ACP's and UCP's ask the merchant through your client (`http=`; UCP's also `finality=`). A card's asks its issuer: `card.stripe.resolve(…, stripe_client=)`, `card.lithic.resolve(…, lithic_client=)` | [Lost replies: `resolve()`](rails/x402.md#lost-replies-resolve) |
+| `rails.resolve(receipt, *, prev_hash)` | Asks the receipt's own rail how it ended, and returns the new receipt, or `None` when the rail can't say yet. Never pays again. Raises `ValueError` for an x402 or MPP receipt that records no amount (on x402, only once the chain shows the payment went through), for a payment channel's receipt, which `resolve_channel()` or `resolve_session()` closes, for a network, checkout or card issuer the config doesn't set up, and for an MPP chain neither the config nor pympp has a node for | [Open receipts: closing them](your-chain.md#open-receipts-closing-them) |
+| `resolve(receipt, *, prev_hash, signer, …)` (each rail's) | The same, rail by rail. x402's (`config=X402Config(…)`) and MPP's (`config=MPPConfig(…)`) read the chain. x402's takes `rpc` (`{CAIP-2 network: RPC URL}`), `toncenter_api_key`, `toncenter_url` (a toncenter v3 API in place of toncenter's own), `log_window_blocks` (100, since public nodes cap `eth_getLogs` ranges) and `assets`. MPP's takes `rpc`, `log_range` and `assets`. ACP's and UCP's ask the merchant through your client (`http=`; UCP's also `finality=`), and `await aresolve(…)` does so through an async one. A card's asks its issuer: `card.stripe.resolve(…, stripe_client=)`, `card.lithic.resolve(…, lithic_client=)` | [Lost replies: `resolve()`](rails/x402.md#lost-replies-resolve) |
 | `resolve_channel(receipts, *, prev_hash, signer, config=None, channel=None, vault=None)` (x402), `resolve_session(receipts, *, prev_hash, signer, config=None, channel=None, vault=None)` (MPP) | What a payment channel's escrow did since your receipts, read from the chain. Given a `vault(…)`, the vault that authorized the deposit countersigns the settled receipts it finds | [Batch settlement: a payment channel, a receipt per money movement](rails/x402.md#batch-settlement-a-payment-channel-a-receipt-per-money-movement), [MPP](rails/mpp.md) |
 
 **Building blocks** (each rail's package; [Pay through x402](rails/x402.md#pay-through-x402) and on):
@@ -212,7 +213,7 @@ x402's `attach` takes:
 | `rpc` | `{network: RPC URL}`, which `setup()` passes from each network's `rpc_url`. When a facilitator's dry run fails, the payer's balance is read there, so too little money (`insufficient_funds`) is told apart from any other refusal |
 | `**http_options` | requests: the SDK's adapter options, such as `max_retries`. httpx: `httpx.AsyncClient` options, such as `timeout=60`, and the transport's options (`verify`, `cert`, `http2`, `limits`, `proxy`, `retries`, …). These go to the transport under the payment's, or to your own `transport=`. `mounts=` would send requests around the payment, so it raises `TypeError`. Like any httpx client given a transport, it reads no proxy from the environment, so pass `proxy=` |
 
-**Errors** (from `provo`). Each refusal before signing carries its receipt as `e.payment.receipt`.
+**Errors** (from `provo`). Each refusal by a policy, a mandate or a cap carries its receipt as `e.payment.receipt`. Any other error that ends a `pay()` or `apay()` call after an option was tried carries the receipts made so far, as `e.payment`.
 
 - Every error the libraries define is a `LinkHashError`: `provo.LinkHashError` is the same class as `linkhash.core.LinkHashError`. So `except provo.LinkHashError` catches any of them.
 - Many are also the built-in class they read as: `PolicyBlocked` and `PolicyServiceError` are `RuntimeError`s, and `NotTaken` and `ReceiptTooLarge` are `ValueError`s. The rest, such as `NoRailOffered` and `DecisionTokenFailed`, are `LinkHashError`s alone.
@@ -220,9 +221,9 @@ x402's `attach` takes:
 
 | Error | When |
 |---|---|
-| `PolicyBlocked` | A policy refused the payment before anything was signed, or the rail's own cap did, such as the x402 SDK's spend controls or pympp's `max_amount` |
+| `PolicyBlocked` | A policy refused the payment before anything was sent, or the rail's own cap did, such as the x402 SDK's spend controls or pympp's `max_amount` |
 | `PriceExceeded` | A `PolicyBlocked`: the price is above the payment's own ceiling (for `pay(q)`, the quoted price), checked before any policy. Nothing was signed. Its receipt is `failed` · `price_exceeded` · `authorize` (`raise_ceiling_or_abort`): quote again, or decide on the higher price |
-| `PolicyUnavailable` | A `PolicyBlocked`: a policy's engine couldn't answer, so nothing was decided or signed. Its receipt is `failed` · `policy_unavailable` (`retry_later`). Pay again under the same idempotency key once the engine answers |
+| `PolicyUnavailable` | A `PolicyBlocked`: a policy's engine couldn't answer, so nothing was decided or sent. Its receipt is `failed` · `policy_unavailable` (`retry_later`). Pay again under the same idempotency key once the engine answers |
 | `MandateViolation` | A `PolicyBlocked` from the user's AP2 mandate (a UCP checkout under AP2) |
 | `ucp.MandateRequired` | A UCP checkout under the AP2 extension, paid with no mandate, or before its mandates were closed. No token is asked for and `complete` isn't sent (receipt `failed`, `validation_failed`) |
 | `ApprovalRequired` | A policy asked for a person's approval. The receipt is `pending` (`human_approval`) |
@@ -234,12 +235,14 @@ x402's `attach` takes:
 | `PolicyServiceError` | A hosted service, such as a policy engine or a vault, failed a request: it couldn't be reached, refused it, or sent an answer that doesn't check. A `RuntimeError`. During a payment, the policy's failure is a refusal instead (`PolicyUnavailable`) |
 | `EngineUnavailable` | A `PolicyServiceError`: a policy engine couldn't answer. Nothing was decided, so ask again under the same idempotency key. A `Decider` of your own may raise it too, and the payment is then `PolicyUnavailable` |
 | `IntegrationError` (from `linkhash.provo`) | `policy(url=…)`: the policy engine turned this agent away as it is set up, and `e.code` is the engine's code for why. During a payment it is a refusal instead (`engine_error: IntegrationError`). An engine that couldn't answer is `PolicyUnavailable` |
-| `NoPaymentBlock` | An attached client asked to pay where no `payment()` block is open |
+| `SignerRefused`, `SignerUnavailable` (from `linkhash.core.signers`) | A `KeyedSigner` can't use the key, or didn't sign this time and may if asked again |
+| `InvalidRecordSignature` (from `linkhash.core.signing`) | A receipt signer returned a signature its own public key doesn't verify, so nothing was sealed |
+| `NoPaymentBlock` | An attached MPP, ACP or UCP client asked to pay where no `payment()` block is open. x402 raises its SDK's `PaymentError` instead, and cards a plain `RuntimeError` |
 | `ReceiptNotKept` | `pay(store=…)`: the store couldn't keep a receipt, or kept it and it isn't signed yet. The payment it records stands (`e.payment`) |
-| `OnePaymentPerBlock` | A second payment in one block (ACP, UCP, cards) |
+| `OnePaymentPerBlock` | A second payment in one block (MPP, ACP, UCP, cards). x402 raises its SDK's `PaymentError` instead |
 | `ucp.MerchantAuthorizationInvalid` | The business's signature on a UCP checkout didn't hold, so `complete` isn't sent |
 | `ReceiptTooLarge` | A receipt that would be over 64 KiB even with its rail's detail named by its hash alone, so it isn't signed. A `ValueError` |
-| `DecisionTokenFailed` | The decision token the agent's key signed for a local policy doesn't verify, so the payment isn't made |
+| `DecisionTokenFailed` | The decision token the agent's key signed for a local policy doesn't verify. `pay()` doesn't raise it: the payment is refused, as `PolicyBlocked` with the reason `decision_token_failed: DecisionTokenFailed` |
 | `SdkChanged` | A rail's SDK doesn't work the way Provo reads it, such as pytempo's signing step: install the version Provo is tested against ([Pinned SDK versions](#pinned-sdk-versions)). A `RuntimeError` |
 | `TypeError`, `ValueError` | A mistyped argument, or a config field that's wrong, before anything is sent |
 
@@ -314,16 +317,17 @@ What the tables in [Calls](#calls) leave out, call by call.
 
 - **`to`** is a merchant or a quote.
   - A merchant: your options are tried in your order, with no quote, until one pays.
-  - A quote: its own terms are signed, without asking the seller again. Its price is the payment's own ceiling. A price above it is `failed` · `price_exceeded`, and raises `PriceExceeded`.
+  - A quote: on x402 and MPP, its own terms are signed, without asking the seller again. A checkout's is read from the business again, then paid. Its price is the payment's own ceiling. A price above it is `failed` · `price_exceeded`, and raises `PriceExceeded`.
 - **`purpose`:** what the payment is for, at most 1024 characters. Each receipt carries it hashed (`intent.purposeHash`), as `setup(personal=…)` makes it ([The purpose, hashed](concepts.md#the-purpose-hashed)). It is written as given too when the config's `receipts.purpose` is `"raw"`.
 - **Attempt numbers.** Each try's receipts carry its number, `attempt.attemptNo`: 1, 2, 3… in the order this call tried them. A second call under the same key starts at 1 again, since the library keeps nothing between calls.
 - **It takes no policy.** The policy its rails were set up or attached with decides it, and `pay(policy=…)` is a `TypeError`.
 - **`store`** goes in place of `prev_hash`. Give one or the other: both raise `ValueError`, and neither raises `TypeError`.
 - **A store,** with rails from `setup()`, is a `ReceiptStore` that keeps a chain several payments add to at once ([One chain, payments at once](production.md#many-instances-processes-and-machines)). A store with the optional `beside(receipt_id, values)` is given what is kept beside each receipt, once the receipt is kept.
 - **`channel`:** `"new"` opens a payment channel, and an id (`p.channel`) pays through one by voucher. It raises `ChannelRefused` for a channel that is closed, unknown, another seller's, or short of funds.
-- **Sync and async.** Given rails from `setup()`, `pay()` is `apay()` run to completion, with MPP among its rails. Cards, and sync clients you attached, pay on `pay()`'s own path.
+- **Sync and async.** Given rails from `setup()`, `pay()` is `apay()` run to completion, with MPP among its rails, and `quote()` is `aquote()`. A card among the options is paid in the same call, through its own sync client. Sync clients you attached pay on `pay()`'s own path.
+- **Refused before the merchant is asked anything,** with `TypeError`, wherever the option is in your list: a card given to `apay()` or `aquote()`, and a client you attached of the wrong kind, async for `pay()` or sync for `apay()`.
 - **What `apay()` awaits,** for x402 and MPP charges:
-  - the hosted policy engine and vault, when given by address;
+  - the hosted policy engine, when given by address, and for x402 the vault too. An MPP payment waits for the vault on the loop, except by its Stripe method;
   - a receipt key that has `asign(message)`;
   - a store's `anewest`, `aappend`, `asigned` and `acountersigned`, where it has them. A store's methods without an async form are called on a thread.
 
@@ -337,7 +341,7 @@ What the tables in [Calls](#calls) leave out, call by call.
 ### `Personal` in detail
 
 - **`PlainPersonal`** is the default. `purposeHash` is a plain SHA-256 (`PlainPersonal.hash(purpose)`).
-- **`SaltedPersonal`** salts each payment's hash apart, with the receipt key's Ed25519 signature over `linkhash purpose salt/2`, a line break and the payment's idempotency key (`.hash(purpose, signer, idempotency_key=…)` or `.hash(purpose, salt=…)`, and `.salt(signer, idempotency_key)`). It keeps the purpose and its payment's salt beside each receipt (`receipt.beside`). `salt_holds(salt, public_key, idempotency_key)` checks a salt shown.
+- **`SaltedPersonal`** salts each payment's hash apart, with the receipt key's Ed25519 signature over `linkhash purpose salt/2`, a line break and the payment's idempotency key (`.hash(purpose, signer, idempotency_key=…)` or `.hash(purpose, salt=…)`, and `.salt(signer, idempotency_key)`). It keeps the purpose and its payment's salt beside each receipt (`receipt.beside`), the salt in hex. `salt_holds(salt, public_key, idempotency_key)` checks a salt shown. It and `.hash()` take the salt as bytes: `bytes.fromhex(…)` of the one kept.
 - **A user's AP2 mandate.** `PlainPersonal` writes it inside the receipt (`intent.mandate`), with a warning once per process. `SaltedPersonal` keeps it beside the receipt: `intent.mandate` is `null`, and the mandate is in `receipt.beside["mandate"]`.
 - **`Personal`** is the interface: `kept(kind, value, signer, *, idempotency_key) -> (in_receipt, beside)`, where kind is `"purpose"` or `"mandate"` and `idempotency_key` is the payment's.
 - **`raw=True`** writes the purpose as given too.
@@ -352,12 +356,12 @@ What the tables in [Calls](#calls) leave out, call by call.
 
 **What else it checks.**
 
-- **`checks=`:** the checks beside the payment checks. By default (`None`), every rail's own: x402's, MPP's, ACP's, UCP's and the card rail's. Each reads only its rail's receipts, and none needs its rail's SDK. Give a list to run exactly those, such as `checks=[X402Checks(), MandateChecks(…)]`, or `checks=()` for none. `Report.rail_checks` names the checks that ran: `("x402", "mpp", "acp", "ucp", "card")` by default.
+- **`checks=`:** the checks beside the payment checks. By default (`None`), every rail's own: x402's, MPP's, ACP's, UCP's and the card rail's. Each reads only its rail's receipts, and none needs its rail's SDK, except to check a payment channel's vouchers (`x402[evm]` for x402's, `pympp[tempo]` for MPP's). Without it, `verify` raises `ImportError`, and says nothing of the receipts. Give a list to run exactly those, such as `checks=[X402Checks(), MandateChecks(…)]`, or `checks=()` for none. `Report.rail_checks` names the checks that ran: `("x402", "mpp", "acp", "ucp", "card")` by default.
 - **No receipts fails.** An empty list, or a file with no receipts, proves nothing, so `ok` is false with the error `no receipts: nothing was checked`.
 - **`anchors=`:** the anchors kept beside the receipts. `provo.anchor(receipts, signer, prev=…)` closes a window of a chain. A receipt removed from an anchored window is caught, the newest included. `Report.anchors`, `anchored` and `unanchored` say what the anchors cover ([Anchors](your-chain.md#anchors-so-the-newest-receipts-cant-be-removed-unseen)).
 - **`publications=`:** one chain's publication records (`linkhash-publication/1.0`), from the service that publishes its anchors, with its anchors in `anchors=` ([Publications](your-chain.md#publications-so-nobody-you-included-can-rewrite-it)).
   - The records must run on with none missing, and each proof must put a given anchor under its record's top hash.
-  - `Report.publications` and `published` say how many hold, and `unpublished` how many receipts aren't under the newest published anchor.
+  - `Report.publications` says how many hold, `published` how many receipts they cover, and `unpublished` how many aren't under the newest published anchor.
   - It reads no medium. That is `check_written`'s job.
 - **`links=False`** checks each receipt on its own, for a receipt shown apart from its chain: unedited, signed by a key you gave, its verdict and its tokens. The links aren't followed, so nothing is said of what's missing, and `Report.chains` is 0.
 - **`continue_from=`:** the receipt hashes an export may start after, one per chain, with `"genesis"` among them to allow new chains. With `anchors=`, also the root of the newest anchor checked before, which the given anchors carry on from. With `publications=`, also the top hash of the newest publication checked before.
@@ -367,7 +371,7 @@ What the tables in [Calls](#calls) leave out, call by call.
 **Policy services' decisions: `policy_service_keys=` and `unsigned_policies=`.**
 
 - **`policy_service_keys=`** are the keys of the policy services whose decisions you trust. Give the decision keys the engine publishes at `GET /v1/jwks`, as it publishes them or read by `engine_key_history()` (an `EngineKeyHistory`), or plain public keys.
-- **The published form** is `{"keys": [{"kid", "x", "status", "retiredAt"?, "leakedFrom"?}, …]}`, every decision key the engine has had; `linkhash.core.engine_key_history.engine_key_history()` reads it.
+- **The published form** is `{"keys": [{"kid", "x", "use": "decisions", "status", "retiredAt"?, "leakedFrom"?}, …]}`, every decision key the engine has had; `linkhash.core.engine_key_history.engine_key_history()` reads it. Only keys whose `use` is `decisions` are read, and `verify` raises `ValueError` when none is.
 - An `enforce` or `shadow` decision's token checks against these keys alone. A `local` decision's token checks against the receipt's own key.
 - **A key with its history is held to it.**
   - A retired key's token checks only when it was issued (`iat`) before the key's `retiredAt`.
@@ -408,7 +412,7 @@ What the tables in [Calls](#calls) leave out, call by call.
 - **On EVM,** it checks each transaction there: in a block, from `publisher`, with the record's nonce, carrying its top hash and the one before. It also checks that the address has sent no transaction beyond those given, so none is withheld.
 - **The records name one medium and one address.** `publisher` is the writer's address. Take it from somewhere the writer can't quietly change, never from the records.
 - **It uses plain JSON-RPC,** no SDK.
-- **It returns a `Written`:** `ok`, `error`, `broken_at` (`publication N`), `count`, and `newest_at`, the newest one's block time. It never raises: a node that can't be reached is an error in it.
+- **It returns a `Written`:** `ok`, `error`, `unread`, `broken_at` (`publication N`), `count`, and `newest_at`, the newest one's block time. It never raises: a node that can't be read is an error in it, with `unread` true, since nothing is then known to be wrong.
 
 ### `provo pov-conformance` in detail
 
@@ -420,7 +424,13 @@ What the tables in [Calls](#calls) leave out, call by call.
 
 ### `provo verify` in detail
 
-It runs every rail's own checks, as `verify()` does by default, and a file with no receipts fails (exit 1). Each option is one of `verify()`'s:
+It runs every rail's own checks, as `verify()` does by default, and a file with no receipts fails.
+
+- **It exits 1** when something is wrong, even if another check couldn't run. What stops it before the receipts are checked is different: a file or key it can't read, or a missing package that a payment channel's vouchers need. Then it exits 2.
+- **It exits 2** when a check couldn't run: a file or key it can't read, a check whose package isn't installed, a node given to `--check-on-chain` that didn't answer about a receipt, or a publications' node that can't be read or wasn't given.
+- **It exits 0** otherwise. A receipt on a network you gave no node for, or on a rail with no chain, is listed as not checked and doesn't change the exit code. Nor does a wallet whose transfers couldn't be listed, which the output names, unless one of its payments is still open: that list is the only check there is of it, so it exits 2.
+
+Each option is one of `verify()`'s:
 
 | Option | What it does |
 |---|---|
@@ -442,18 +452,18 @@ It runs every rail's own checks, as `verify()` does by default, and a file with 
 
 - **Its sync clients:** `rails.x402`, `rails.ucp`, `rails.acp` and `rails.cards`.
 - **What it was set up with:** `rails.agent_name`, `rails.principal`, `rails.personal`, `rails.signer`, `rails.vault`, `rails.connections`.
-- **`rails.keyed_signer`:** the signer that holds every key these rails pay with, by name: `"receipt"`, `"x402:<network>"`, `"tempo:<chain id>"`. It holds the config's own keys, and reaches those the config names as `{"signer": "<ref>"}` through `setup(keyed_signer=…)`. `x402_signer()`, `tempo_account()` and `receipt_signer()` take it.
+- **`rails.keyed_signer`:** the signer that holds every key these rails pay with, by name: `"receipt"`, `"x402:<network>"`, `"tempo:<chain id>"`. It holds the config's own keys, and reaches those the config names as `{"signer": "<ref>"}` through `setup(keyed_signer=…)`. `x402_signer()`, `tempo_account()` and `receipt_signer()` take it. A key you gave as `signer=` or `x402_signers=` isn't in it.
 - **What it pays through:** `rails.list_rails()`, a `RailListing` for each rail (`rail`, `status`, `networks`, and `channels`, `transports` or `issuers` where the rail has them), `rails.batch_settlement` (`{network: scheme}`), and `rails.session(*, chain_id=None, **options)`, an MPP session.
 - **Channels:** `rails.close_channel(id)` and `await rails.aclose_channel(id)` close a channel a payment named, and `rails.channels` is their store, a `ChannelStore` of `Channel` records.
-- **`rails.resolve(receipt, prev_hash=…)`** closes an open receipt ([Open receipts: closing them](your-chain.md#open-receipts-closing-them)).
+- **`rails.resolve(receipt, prev_hash=…)`** closes an open receipt, except a payment channel's, for which it raises `ValueError` ([Open receipts: closing them](your-chain.md#open-receipts-closing-them)).
 - **`rails.close()`** closes the clients it keeps and their connection pools. Or use `with provo.setup(…) as rails:`.
 
 ### `payment()` in detail
 
 - **It yields `p`,** and sets `p.receipt` when it ends, or `None` if no payment was asked for.
 - **One payment per block.** A second paid request in it, or a retry after a refusal, is stopped before signing: open a new block.
-- **No block, no payment.** Where no block is open, an attached client doesn't pay (`NoPaymentBlock`).
-- **Who decides.** Each payment is decided before it is signed, by the policy its client was attached with, and by a `mandate()` block open around it.
+- **No block, no payment.** Where no block is open, an attached client doesn't pay. It raises `NoPaymentBlock`, or on x402 its SDK's `PaymentError`, and on cards a `RuntimeError`.
+- **Who decides.** Each payment is decided before it is sent, and before it is signed except for a channel's deposit ([Where each rail decides](limits.md#where-each-rail-decides)), by the policy its client was attached with, and by a `mandate()` block open around it.
 - **`mandate_ref`** is written to `intent.mandateRef` as given, unchecked, outside a `mandate()` block.
 - **`purpose` and `principal`** are as `pay()` and `setup()` take them: a purpose, hashed plainly here unless `personal=` says otherwise, and an opaque id. The block's receipts carry them, and its attempt is number 1.
 - **`personal`** is as `setup(personal=…)`, for this block. `provo.SaltedPersonal()` keeps the user's AP2 mandate beside its receipt ([Where the mandate goes](mandates.md#where-the-mandate-goes)).
@@ -489,17 +499,17 @@ pip install linkhash-provo-sdk-check
 provo-sdk-check                        # or only some: provo-sdk-check x402 stripe
 ```
 
-With the SDKs at the versions Provo pins, it prints, for example:
+With every SDK installed, extras included, at the versions Provo pins, it prints:
 
 ```text
-Provo 0.1.0: the SDKs it reads, as installed here
+Provo 0.1.1: the SDKs it reads, as installed here
 
-x402 2.28.0: ok, 109 checks
-pympp 0.22.0: ok, 76 checks
+x402 2.28.0: ok, 116 checks
+pympp 0.22.0: ok, 78 checks
 stripe 17.0.0: ok, 113 checks
 lithic 0.135.0: ok, 164 checks
 mcp 2.3.0: ok, 7 checks
-ap2 0.1 (e1ea56db72a6): ok, 33 checks
+ap2 0.1 (e1ea56db72a6): ok, 35 checks
 ucp-sdk 0.5.0: ok, 73 checks
 web3 7.16.0: ok, 20 checks
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..._adapters.block._checks import RailChecks
+from ..._internal.block._checks import RailChecks
 from ._common import RAIL
 
 

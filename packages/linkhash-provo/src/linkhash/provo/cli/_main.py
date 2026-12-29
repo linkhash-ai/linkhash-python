@@ -5,6 +5,7 @@ import sys
 from collections.abc import Sequence
 
 from .. import conformance
+from ._exit_codes import ran, worst
 from ._files import read_lines
 from ._help import VERIFY_EXAMPLES, VERIFY_HELP
 from ._ledger import ledger_command
@@ -237,11 +238,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "mandates, on-chain: not checked: the receipts don't verify, so what they say can't be trusted"
                     )
                 return code
-            code = max(written_command(args), mandates_command(args, lines, line_of))
-            return max(code, on_chain_command(args, lines, line_of))
+            return worst(
+                ran(written_command, args),
+                ran(mandates_command, args, lines, line_of),
+                ran(on_chain_command, args, lines, line_of),
+            )
         return ledger_command(lines, line_of, args.last, args.json)
     except ValueError as e:  # a missing file, a bad key, an unreadable line, a bad --last
         say(str(e), file=sys.stderr)
+        return 2
+    except ImportError as e:  # a check that couldn't run: the receipts may be fine
+        say(f"not checked: {e}", file=sys.stderr)
         return 2
     except Exception as e:  # what nothing above expected, such as a file that isn't receipts given to the ledger
         say(f"provo: stopped on what it couldn't handle ({type(e).__name__}: {str(e)[:200]})", file=sys.stderr)

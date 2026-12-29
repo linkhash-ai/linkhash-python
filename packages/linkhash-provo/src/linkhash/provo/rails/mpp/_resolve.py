@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 
 from linkhash.core.times import now_rfc3339
 
-from ..._adapters import _evm as evm
-from ..._adapters.block._receipts import check_own_receipt, money, resolving_receipt
-from ..._adapters.vault._checks import countersigned
-from ...spec.models import Money
+from ..._internal import _evm as evm
+from ..._internal.block._receipts import check_own_receipt, money, resolving_receipt
+from ..._internal.vault._checks import countersigned
+from ...spec.models import EXACT, Money
 from ...spec.outcome import ErrorCode, Outcome, Stage
 from ...spec.receipt import Receipt, as_dict, build, carried
 from ...spec.sealing import seal
@@ -23,11 +23,12 @@ from ._common import RAIL, Tokens, log
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
+    from eth_typing import HexStr
     from linkhash.core.signing import RecordSigner
     from web3 import Web3
     from web3.types import FilterParams
 
-    from ..._adapters.vault._vault import Vault
+    from ..._internal.vault._vault import Vault
 
 
 @dataclass(kw_only=True)
@@ -77,7 +78,8 @@ def resolve(
         receipt isn't `settlement_unknown`, the chain can't tell yet, or the node can't be reached.
 
     Raises:
-        ValueError: The receipt was edited or not signed by `signer`, or no RPC is configured for its chain.
+        ValueError: The receipt was edited or not signed by `signer`, records no amount,
+            or no RPC is configured for its chain.
     """
     d = as_dict(receipt)
     check_own_receipt(d, signer)
@@ -95,10 +97,20 @@ def resolve(
     return resolving_receipt(d, outcome, rail=RAIL, via="chain_query", prev_hash=prev_hash, signer=signer)
 
 
+def _rpc_of(chain: int, config: MPPConfig) -> str:
+    """The node to ask about a chain. None given is a setup mistake, not "can't tell yet"."""
+    if chain not in config.rpc:
+        raise ValueError(f"no RPC for chain {chain}: give MPPConfig(rpc={{{chain}: url}}), or the config's rpc_url")
+    return config.rpc[chain]
+
+
 def _lookup_outcome(d: dict, x: dict, config: MPPConfig) -> Outcome | None:
-    amount = Money(**d["offer"]["amount"])
-    if x.get("txHash") and x.get("chainId") is not None and int(x["chainId"]) in config.rpc:
-        w3 = evm.node(config.rpc[int(x["chainId"])])
+    asked = d["offer"]["amount"]
+    if asked is None:
+        raise ValueError("this receipt doesn't say what was asked for, so what moved can't be read against it")
+    amount = Money(**asked)
+    if x.get("txHash") and x.get("chainId") is not None:
+        w3 = evm.node(_rpc_of(int(x["chainId"]), config))
         r = _read(lambda: w3.eth.get_transaction_receipt(x["txHash"]))
         if r is None:
             return None  # not mined yet (or never broadcast): ask again later
@@ -111,9 +123,7 @@ def _lookup_outcome(d: dict, x: dict, config: MPPConfig) -> Outcome | None:
         from ..x402 import X402Config, X402Lookups
 
         chain = int(str(x["network"]).split(":")[1])
-        if chain not in config.rpc:  # a setup mistake, not "can't tell yet"
-            raise ValueError(f"no RPC for chain {chain}: give MPPConfig(rpc={{{chain}: url}}), or the config's rpc_url")
-        lookups = X402Lookups(X402Config(rpc={x["network"]: config.rpc[chain]}))
+        lookups = X402Lookups(X402Config(rpc={x["network"]: _rpc_of(chain, config)}))
         return lookups.get_outcome({**d, "railDetail": {**x, "scheme": "exact"}})
     log.warning("mpp: %s records nothing the payer can look up", d.get("receiptId"))
     return None
@@ -168,8 +178,7 @@ def resolve_session(
         config: Where to read the chain. Defaults to `MPPConfig()`.
         channel: One channel id, to ask about that channel alone.
         vault: What `provo.vault()` made, when a vault authorized the session's deposit. Each settlement's receipt
-            is then countersigned by the vault, which reads the settlement on the chain itself. The vault's answer
-            never makes this fail.
+            is then countersigned by the vault. The vault's answer never makes this fail.
 
     Returns:
         The new receipts, oldest first, each linked after the one before. Save them in order. Empty when nothing
@@ -227,6 +236,7 @@ class _Channel(Tokens):
         self.chain, self.escrow = detail.get("chainId"), detail.get("escrow") or _escrow.PRECOMPILE
         resolved = {(r.get("railDetail") or {}).get("resolvesReceiptId") for r in mine} - {None}
         self.recorded = {_mark(r) for r in mine if (r.get("railDetail") or {}).get("logIndex") is not None}
+        self.escrowed = {str(r.get("railReference")).lower() for r in mine if r["outcome"]["status"] == "escrowed"}
         self.requests = [r for r in mine if _is_request(r)]
         self.deposits = [r for r in mine if _is_deposit(r)]
         self.open_requests = [
@@ -258,8 +268,8 @@ class _Channel(Tokens):
         latest = _latest(w3)
         start = None
         for r in self.deposits:
-            tx = r.get("railReference") or (r.get("railDetail") or {}).get("txHash")
-            found = _read(lambda tx=tx: w3.eth.get_transaction_receipt(tx)) if tx else None
+            tx = evm.tx_hash(r.get("railReference") or (r.get("railDetail") or {}).get("txHash"))
+            found = _read(lambda tx=tx: w3.eth.get_transaction_receipt(cast("HexStr", tx))) if tx else None
             if found and found.get("blockNumber") is not None:
                 block = int(found["blockNumber"])
                 start = block if start is None else min(start, block)
@@ -310,6 +320,8 @@ class _Channel(Tokens):
             made.append(r)
 
         if name in ("ChannelOpened", "TopUp"):
+            if where["txHash"].lower() in self.escrowed:  # a receipt names it already
+                return []
             amount = args["deposit"] if name == "ChannelOpened" else args["additionalDeposit"]
             action = "open" if name == "ChannelOpened" else "topUp"
             target = next((r for r in self.open_deposits if _deposit_matches(r, action, amount, where["txHash"])), None)
@@ -352,8 +364,9 @@ class _Channel(Tokens):
         paid = self._money(delta)
         if newly:
             base, key = newly[-1], newly[-1]["idempotencyKey"]
-            covered = sum((Decimal(r["offer"]["amount"]["amount"]) for r in newly), Decimal(0))
-            agreed = {"amount": format(covered.normalize(), "f"), "currency": base["offer"]["amount"]["currency"]}
+            with localcontext(EXACT):  # whatever precision the host set
+                covered = sum((Decimal(r["offer"]["amount"]["amount"]) for r in newly), Decimal(0)).normalize()
+            agreed = {"amount": format(covered, "f"), "currency": base["offer"]["amount"]["currency"]}
         else:  # a settlement of a voucher no receipt here records (a crash, say): it resolves nothing
             base, key, agreed = (
                 (self.deposits or self.mine)[0],

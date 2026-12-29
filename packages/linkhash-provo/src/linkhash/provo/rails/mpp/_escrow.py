@@ -160,7 +160,7 @@ def voucher_signer(signature: str, *, channel: str, cumulative: int, chain_id: i
     "TIP20 Channel Reserve" domain."""
     from eth_abi.abi import encode
 
-    from ..._adapters._evm import signer_of_digest
+    from ..._internal._evm import signer_of_digest
 
     try:  # a hostile channel, amount, chain or contract can't be encoded: then no one signed it
         domain = _keccak(

@@ -12,8 +12,9 @@ SELLER, ELSEWHERE = "0x" + "11" * 20, "0x" + "22" * 20
 EVERY_RAIL = ("x402", "mpp", "acp", "ucp", "card")
 
 
-def x402_receipt(pay_to: str) -> dict:
-    """A settled x402 receipt whose offer pays SELLER and whose rail detail says it paid `pay_to`, sealed."""
+def x402_receipt(pay_to: str, network: str = "eip155:84532") -> dict:
+    """A settled x402 receipt whose offer pays SELLER on Base Sepolia, and whose rail detail says it paid `pay_to` on
+    `network`, sealed."""
     body = whole(
         {
             "receiptId": "rcpt_1",
@@ -27,7 +28,7 @@ def x402_receipt(pay_to: str) -> dict:
             },
             "attempt": {"attemptNo": 1, "rail": "x402"},
             "outcome": {"status": "settled"},
-            "railDetail": {"rail": "x402", "network": "eip155:84532", "payTo": pay_to},
+            "railDetail": {"rail": "x402", "network": network, "payTo": pay_to},
         }
     )
     return seal(body, None, KEY)
@@ -41,6 +42,8 @@ def test_a_receipt_re_sealed_with_its_rail_detail_changed_fails_with_no_checks_n
     report = verify([forged], [KEY.public_key()])
     assert not report.ok and report.broken_at == "rcpt_1"
     assert report.error == "x402: railDetail.payTo differs from the offer's payTo"
+    elsewhere = verify([x402_receipt(SELLER, network="eip155:8453")], [KEY.public_key()])  # offered on another chain
+    assert not elsewhere.ok and elsewhere.error == "x402: railDetail.network differs from the offer's network"
 
 
 def test_checks_given_run_alone_and_none_given_runs_none():

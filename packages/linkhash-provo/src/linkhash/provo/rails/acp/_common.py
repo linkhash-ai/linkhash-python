@@ -7,17 +7,25 @@ import logging
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
-from ..._adapters._checkout import total
+from ..._internal._checkout import total
 from ...spec.outcome import ErrorCode, PendingReason, Stage
 
 if TYPE_CHECKING:
-    from ..._adapters.block._block_state import BlockState
+    import httpx
+
+    from ..._internal.block._block_state import BlockState
 
 log = logging.getLogger("linkhash.provo")
 
 
 RAIL = "acp"
+SPEC_VERSION = "2026-04-17"  # the version of ACP's spec Provo reads: a request's API-Version, unless it has one
 ATTACHMENT = "_provo_acp"  # attach()'s, on the client it watches
+
+
+def version_header(http: httpx.Client | httpx.AsyncClient) -> dict:
+    """The `API-Version` header ACP requires, for a request through `http`: {} when your client sets its own."""
+    return {} if "API-Version" in http.headers else {"API-Version": SPEC_VERSION}
 
 
 PENDING_WINDOW = timedelta(hours=1)  # when the session says nothing about its expiry
@@ -62,7 +70,8 @@ PENDING = {
     "requires_escalation": (PendingReason.PAYER_ACTION, "escalation"),
     "complete_in_progress": (PendingReason.COUNTERPARTY, None),
     "in_progress": (PendingReason.COUNTERPARTY, None),
-    "pending_approval": (PendingReason.HUMAN_APPROVAL, None),
+    # not human_approval, which is your own policy asking before anything was sent: here complete went out
+    "pending_approval": (PendingReason.COUNTERPARTY, None),
 }
 
 

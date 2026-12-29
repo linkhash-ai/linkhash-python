@@ -1,6 +1,6 @@
 [project]
 name = "linkhash-provo-sdk-check"
-version = "0.1.0"
+version = "0.1.1"
 description = "Checks whether newer payment SDK versions still work with Provo (linkhash-provo)"
 readme = "README.md"
 license = "MIT"
@@ -23,7 +23,7 @@ classifiers = [
 ]
 dependencies = [
     # the checker reads this release's own label tables: install the version that matches your linkhash-provo
-    "linkhash-provo==0.1.0",
+    "linkhash-provo==0.1.1",
 ]
 
 [project.scripts]

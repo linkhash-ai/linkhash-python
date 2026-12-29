@@ -6,9 +6,9 @@ from typing import TYPE_CHECKING
 
 from linkhash.core.signing import RecordSigner
 
-from ..._adapters._checkout import _unknown, unsent
-from ..._adapters.block._receipts import block_receipt, fiat
-from ..._adapters.block._refusing import refused_outcome
+from ..._internal._checkout import _unknown, agreed, unsent
+from ..._internal.block._receipts import block_receipt, fiat
+from ..._internal.block._refusing import refused_outcome
 from ...spec.outcome import ErrorCode, FinalityClass, Outcome, Stage, Status
 from ...spec.receipt import Receipt, allowed_detail
 from .._logged import logged
@@ -16,13 +16,23 @@ from ._common import DEBUG_DETAIL_KEYS, RAIL, RAIL_DETAIL_KEYS, _to
 from ._outcome import _offer, session_outcome
 
 if TYPE_CHECKING:
-    from ..._adapters.block._block_state import BlockState
+    from ..._internal.block._block_state import BlockState
 
 
 class _Receipts:
     """The part of the ACP attachment that writes a block's receipt from what it recorded."""
 
     signer: RecordSigner  # the attachment's key
+
+    @staticmethod
+    def _forget_answer(state: BlockState) -> None:
+        state.acp.reply = None
+
+    @staticmethod
+    def _forget_checkout(state: BlockState) -> None:
+        state.acp.reply = state.acp.session = None  # its id and URL are kept apart
+
+    forgets = (_forget_answer, _forget_checkout)
 
     def finish_block(self, state: BlockState, error: BaseException | None) -> Receipt | None:
         """Write the block's receipt.
@@ -40,7 +50,7 @@ class _Receipts:
             idempotencyKey=state.acp.idempotency_key,
         )
         offer = _offer(session, detail)
-        outcome = self._outcome(state, reply, session, offer, detail, error)
+        outcome = self._outcome(state, reply, session, agreed(state, offer), detail, error)
         kept, debug = allowed_detail(detail, RAIL_DETAIL_KEYS, DEBUG_DETAIL_KEYS)
         allowance = state.acp.allowance or {}
         max_money = None
@@ -74,9 +84,12 @@ class _Receipts:
         if denied := refused_outcome(state):  # a policy said no (or a mandate, with none): nothing was sent
             return denied
         if state.acp.call == "cancel":
+            why = "the cancel call failed"
             if reply is not None and 200 <= reply["status"] < 300:
-                return Outcome(status=Status.CANCELLED, stage=Stage.VALIDATE, finality_class=FinalityClass.NONE)
-            return Outcome.failed(ErrorCode.VALIDATION_FAILED, Stage.VALIDATE, message="the cancel call failed")
+                if reply["body"].get("status") == "canceled":
+                    return Outcome(status=Status.CANCELLED, stage=Stage.VALIDATE, finality_class=FinalityClass.NONE)
+                why = "the merchant didn't confirm the cancel"
+            return Outcome.failed(ErrorCode.VALIDATION_FAILED, Stage.VALIDATE, message=why)
         if reply is None:
             if unsent(error, state.acp.request):  # no connection was made: nothing reached the merchant
                 why = f"complete wasn't sent: the merchant couldn't be reached ({type(error).__name__})"

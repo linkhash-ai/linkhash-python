@@ -11,7 +11,7 @@ Each key comes from a file you keep outside the repository (`chmod 600`), named 
 | `PROVO_LIVE_TESTNET` | `1` | every live test: without it, they skip |
 | `PROVO_TESTNET_WALLETS` | the wallet file ([below](#create-a-wallet-file)) | the x402 and MPP live tests |
 | `PROVO_TONCENTER_KEY_FILE` | a file holding your toncenter testnet key ([TON testnet](#ton-testnet)) | `test_x402_ton.py` |
-| `PROVO_STRIPE_TEST_KEY_FILE` | a file holding a Stripe test key ([Cards](rails/cards.md)). It is the agent's sandbox, which issues the shared payment tokens, so it needs a Stripe profile of its own. For CI, `PROVO_STRIPE_TEST_KEY`, the key itself, wins | `test_card_stripe.py`, `test_stripe_tokens.py`, `test_ucp_checkout.py`, `test_acp_checkout.py` |
+| `PROVO_STRIPE_TEST_KEY_FILE` | a file holding a Stripe test key ([Cards](rails/cards.md)). It is the agent's sandbox, which issues the shared payment tokens, so it needs a Stripe profile of its own. For CI, `test_card_stripe.py` alone also takes the key itself, in `PROVO_STRIPE_TEST_KEY`, which wins | `test_card_stripe.py`, `test_stripe_tokens.py`, `test_ucp_checkout.py`, `test_acp_checkout.py` |
 | `PROVO_STRIPE_SELLER_KEY_FILE` | a file holding the test key of a second sandbox, the seller's, which charges the tokens. Stripe won't let an account issue a token to its own profile | `test_stripe_tokens.py`, `test_ucp_checkout.py`, `test_acp_checkout.py` |
 | `PROVO_STRIPE_SELLER_PROFILE` | that second sandbox's Stripe profile, `profile_…` (its Dashboard, Profiles) | the same |
 | `PROVO_LITHIC_SANDBOX_KEY_FILE` | a file holding a Lithic sandbox key ([Cards](rails/cards.md)) | `test_card_lithic.py` |
@@ -20,10 +20,10 @@ Each key comes from a file you keep outside the repository (`chmod 600`), named 
 
 - `PROVO_STRIPE_CARDHOLDER` and `PROVO_STRIPE_CARD` name a Stripe cardholder and card. `PROVO_LITHIC_CARD` names a Lithic card.
 - The tests make a cardholder or card only with `PROVO_STRIPE_CREATE=1` or `PROVO_LITHIC_CREATE=1`, when the account has none.
-- Those variables decide only that, never whether a test runs. Each issuing test runs every time, with a card of its own that it closes.
-- Lithic's sandbox has no cap on the number of cards. Stripe's Issuing program caps the cards an account makes in a week ([Stripe Issuing: what to know](rails/cards.md#stripe-issuing-what-to-know)). So Stripe's issuing test makes at most one card a run. It makes none while the account is within a few cards of that cap, counted from Stripe's own list, which leaves the rest for you.
+- With no cardholder or card to use, and no permission to make one, the tests that need it skip. Each issuing test uses a card of its own, which it closes.
+- Lithic's sandbox has no cap on the number of cards. Stripe's Issuing program caps the cards an account makes in a week ([Stripe Issuing: what to know](rails/cards.md#stripe-issuing-what-to-know)). So Stripe's issuing test makes at most one card a run. It skips, and makes none, while the account is within a few cards of that cap, counted from Stripe's own list, which leaves the rest for you.
 
-The Stripe test finds its cardholder and card by those variables. Otherwise it uses a cardholder saved beside the key file and one of its cards. It never cancels that card. Its charges are a dollar or less, so the program's daily limit per card covers every run.
+The Stripe test finds its cardholder and card by those variables. Otherwise it uses a cardholder saved beside the key file, or else any active one in the account, and one of its cards. It never cancels that card. Its approved charges are a dollar or less, so the program's daily limit per card covers every run.
 
 The Lithic test reuses an open card with memo `provo-test`. Besides the card it issues, it makes two cards and an auth rule of its own for its merchant-lock check, and closes and deletes them afterward.
 
@@ -52,6 +52,16 @@ The script never overwrites a file and writes it `0600`. It prints the addresses
 - That's all. The payer needs no ETH, because the public facilitator (`x402.org/facilitator`) pays the gas. Permit2's one-time approval is gasless too (EIP-2612).
 - The tests use the public RPC `https://sepolia.base.org`.
 
+The public facilitator's wallet can itself run out of test ETH. Its payments on Base Sepolia then fail until it is refilled. Two ways around it:
+
+**Another public facilitator.** `export PROVO_X402_FACILITATOR=https://facilitator.payai.network`. It pays the gas, for Solana too. It doesn't settle `upto` there, so that test is skipped. The Mezo tests pay one.
+
+**Your own.** Run the SDK's facilitator inside the tests, with a wallet of yours:
+
+1. Make a file, `0600`, with a new test key: `{"base_facilitator": {"address": "0x…", "key": "0x…"}}`.
+2. Get test ETH for that address from one of [Base's faucets](https://docs.base.org/chain/network-faucets). It pays only the gas.
+3. `export PROVO_BASE_FACILITATOR=` the file's path. Solana still goes through the public facilitator.
+
 ## Solana devnet
 
 - Get test USDC for `sol_payer` at https://faucet.circle.com. Choose Solana devnet.
@@ -62,7 +72,7 @@ The script never overwrites a file and writes it `0600`. It prints the addresses
 
 TON takes more steps. The public facilitator doesn't settle TON, so the tests run the SDK's own facilitator in-process, with a test token you deploy.
 
-1. **A toncenter API key.** Message @toncenter on Telegram, and ask for a testnet key. Without one, toncenter rate-limits the tests. Save it to a file:
+1. **A toncenter API key.** Message @toncenter on Telegram, and ask for a testnet key. Without the file, the TON tests skip and the setup script stops. Save the key to it:
 
    ```bash
    printf '%s' 'YOUR-TESTNET-KEY' > ~/provo-toncenter-key && chmod 600 ~/provo-toncenter-key
@@ -132,11 +142,11 @@ The payer and seller are the `evm_payer` and `evm_seller` from [the wallet file]
 
 ## Tempo testnet (MPP)
 
-Nothing to set up. The MPP live tests pay from the wallet file's `evm_payer`, and Tempo's testnet faucet tops it up when it runs low. A session's seller is a fresh account the faucet funds ([Testing against Tempo](rails/mpp.md#testing-against-tempo)).
+Nothing to set up. The MPP live tests pay from the wallet file's `evm_payer`, and the charge tests top it up from Tempo's testnet faucet when it runs low. The session test doesn't, so run the charge tests first with a new wallet. A session's seller is a fresh account the faucet funds ([Testing against Tempo](rails/mpp.md#testing-against-tempo)).
 
 ## Run the live tests
 
-Run them as [Tests](contributing.md#tests) says, and check that nothing skipped. Each test prints its explorer link.
+Run them as [Tests](contributing.md#tests) says, and check that nothing skipped. The MPP tests, and some x402 tests, print an explorer link. The others print a transaction, a payment's or a receipt's id, or a summary.
 
 ## Keeping the wallets funded
 

@@ -18,6 +18,7 @@ from eth_account import Account
 from support.clock import into_the_next_second
 from support.rpc_node import NodeError, RpcNode, down_url
 from support.servers import stop
+from support.toncenter import toncenter
 from support.values import present
 from support.x402_seller import OTHER, PAYTO, TX, USDC
 from x402 import x402Client, x402ClientSync
@@ -188,6 +189,16 @@ def test_what_the_seller_answered_becomes_the_outcome_on_a_receipt_with_every_pr
     assert d["intent"]["purposeHash"] is None and d["intent"]["mandateRef"] is None
 
 
+def test_a_version_1_offer_never_says_permit2(seller):
+    """The SDK ignores the seller's assetTransferMethod in version 1 and signs EIP-3009: the offer says no other."""
+    seller.version = 1
+    seller.extra = {"name": "USDC", "version": "2", "assetTransferMethod": "permit2"}
+    p = pay(setup(), seller.url)
+    assert p.receipt is not None and p.receipt.status == "settled"
+    r = p.receipt.to_dict()
+    assert r["railDetail"]["transferMethod"] == "eip3009" and "transferMethod" not in r["offer"]
+
+
 @BOTH
 def test_a_lost_reply_receipt_records_what_the_chain_needs(seller):
     seller.mode = "lost"
@@ -244,7 +255,7 @@ class _Chain:
     """Stands in for an EVM node with 2-second blocks: the payment was sent at
     block SENT_BLOCK and settled two blocks later; the newest block is `behind`
     blocks after that. Answers authorizationState, block timestamps and logs
-    (only for a range that holds the settlement)."""
+    (only for a range that holds the settlement, and of at most 100 blocks, as Base Sepolia's public node)."""
 
     SENT_BLOCK = 200_000
 
@@ -263,6 +274,8 @@ class _Chain:
             return {"timestamp": hex(int(self.sent + 2 * (int(params[0], 16) - self.SENT_BLOCK)))}
         if method == "eth_getLogs":
             frm, to, at = int(params[0]["fromBlock"], 16), int(params[0]["toBlock"], 16), self.SENT_BLOCK + 2
+            if to - frm >= 100:
+                raise NodeError("query exceeds max block range 100")
             ours = USDC in _addresses(params[0]) and params[0]["topics"][0] == AUTHORIZATION_USED
             # AuthorizationUsed: both its fields are indexed, so its data is empty ("0x")
             return [{"transactionHash": self.tx, "data": "0x"}] if ours and self.used and frm <= at <= to else []
@@ -438,6 +451,9 @@ def test_the_x402_checks_catch_what_the_core_verify_cannot_read(seller):
     body["railDetail"] = {**good["railDetail"], "payTo": "0x" + "99" * 20}  # railDetail disagrees with the offer
     odd = seal(body, good["receiptHash"], KEY)
     assert "payTo differs" in present(verify([good, odd], [KEY.public_key()], checks=[X402Checks()]).error)
+    body["railDetail"] = {**good["railDetail"], "network": "eip155:8453"}  # paid on another chain than was offered
+    odd = seal(body, good["receiptHash"], KEY)
+    assert "network differs" in present(verify([good, odd], [KEY.public_key()], checks=[X402Checks()]).error)
 
 
 def _settled(seller, scheme, settle):
@@ -474,10 +490,10 @@ def test_exact_keeps_the_signed_amount_and_flags_a_different_report(seller):
     assert d["anomalies"] == ["settled_amount_mismatch"]
 
 
-def _transfer_log(atomic, payer, tx=TX):
+def _transfer_log(atomic, payer, tx=TX, to=PAYTO):
     return {
         "address": USDC,
-        "topics": [TRANSFER, _padded(payer), _padded(PAYTO)],
+        "topics": [TRANSFER, _padded(payer), _padded(to)],
         "data": hex(atomic),
         "transactionHash": tx,
     }
@@ -485,18 +501,22 @@ def _transfer_log(atomic, payer, tx=TX):
 
 class _UptoChain:
     """An EVM node where a Permit2 upto payment (the payer's, with its nonce) settled 4000 of the 10000 signed, at
-    block 902."""
+    block 902. The same transaction moved other amounts of the token too, before it: from the payer to someone else, and
+    from someone else to the seller. reverted: it says the transaction failed."""
 
-    def __init__(self, sent, payer, nonce):
-        self.sent, self.payer, self.nonce = sent, payer, int(nonce)
+    def __init__(self, sent, payer, nonce, reverted=False):
+        self.sent, self.payer, self.nonce, self.reverted = sent, payer, int(nonce), reverted
 
     def __call__(self, method, params):
         if method == "eth_call":  # nonceBitmap: the nonce's bit of its word is used
             if not (params[0]["to"] == PERMIT2 and params[0]["data"].startswith(NONCE_BITMAP)):
                 raise NodeError("execution reverted")
-            return "0x" + format(1 << (self.nonce & 0xFF), "064x")  # one ABI word, as a node answers
+            owner, word = params[0]["data"][10:74], int(params[0]["data"][74:138], 16)
+            used = owner == _padded(self.payer)[2:] and word == self.nonce >> 8
+            return "0x" + format(1 << (self.nonce & 0xFF) if used else 0, "064x")  # one ABI word, as a node answers
         if method == "eth_getTransactionReceipt":
-            return {"status": "0x1", "logs": [_transfer_log(4000, self.payer)]}
+            others = [_transfer_log(9000, self.payer, to=OTHER), _transfer_log(7000, OTHER)]
+            return {"status": "0x0" if self.reverted else "0x1", "logs": [*others, _transfer_log(4000, self.payer)]}
         if method == "eth_blockNumber":
             return hex(1000)
         if method == "eth_getBlockByNumber":
@@ -530,18 +550,31 @@ def test_resolve_reads_what_an_upto_payment_moved(seller, node, settle):
     assert verify([d, out], [KEY.public_key()], checks=[X402Checks()]).ok
 
 
+def test_an_upto_payment_whose_reported_transaction_failed_isn_t_settled(seller, node):
+    """The facilitator named a transaction and no amount, and the chain says that transaction failed. Catches its amount
+    recorded as paid on the facilitator's word."""
+    from linkhash.provo.rails.x402 import resolve
+
+    d = _settled(seller, "upto", {"amount": None})
+    x = d["railDetail"]
+    n = node(_UptoChain(datetime.now(UTC).timestamp(), x["payer"], x["nonce"], reverted=True))
+    assert resolve(d, prev_hash=d["receiptHash"], signer=KEY, config=_rpc(n)) is None
+    assert "eth_getTransactionReceipt" in n.methods
+
+
 TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"  # SPL Token's
 
 
 class _SolanaNode:
     """Solana devnet as x402's Solana client and resolve() see it: the mint (SPL Token's, 6 decimals), a blockhash,
     and the payer's recent transactions: another payment, then, once land() is told of it, the transaction the seller
-    was sent (its id the facilitator's signature, which settling adds in slot 0)."""
+    was sent (its id the facilitator's signature, which settling adds in slot 0). busy: a full page (1000) of later
+    transactions of the payer's comes before those. holds: what each of the payer's two accounts of the token has."""
 
-    def __init__(self, landed=True, failed=False, valid=True):
+    def __init__(self, landed=True, failed=False, valid=True, busy=False, holds=0):
         from solders.hash import Hash
 
-        self.landed, self.failed, self.valid = landed, failed, valid
+        self.landed, self.failed, self.valid, self.busy, self.holds = landed, failed, valid, busy, holds
         self.blockhash, self.sent, self.tx = str(Hash.new_unique()), None, None
 
     def land(self, payload):
@@ -567,9 +600,15 @@ class _SolanaNode:
             return {"context": {"slot": 1}, "value": self.valid and params[0] == self.blockhash}
         if method == "getSignaturesForAddress":
             sent = int(present(self.sent))  # asked once the payment was signed (getLatestBlockhash)
+            if self.busy and params[1].get("before") != "LATER-999":  # newest first, 1000 at a time
+                return [{"signature": f"LATER-{i}", "blockTime": sent + 5000 - i} for i in range(1000)]
             keys = [str(k) for k in self.tx.message.account_keys] if self.tx else []
             ours = [{"signature": "OURS", "blockTime": sent + 5}] if self.landed and params[0] in keys else []
             return [*ours, {"signature": "OTHER", "blockTime": sent + 1}]
+        if method == "getTokenAccountsByOwner":
+            info = {"tokenAmount": {"amount": str(self.holds), "decimals": 6}}
+            account = {"account": {"data": {"parsed": {"info": info, "type": "account"}, "program": "spl-token"}}}
+            return {"context": {"slot": 1}, "value": [account, account]}
         if method == "getTransaction":
             mine = params[0] == "OURS"
             sigs = (
@@ -579,6 +618,20 @@ class _SolanaNode:
         raise AssertionError(method)
 
 
+def _paid_on_solana(seller, n, **options) -> dict:
+    """The receipt of one payment to the stub seller in devnet USDC, signed by x402's own Solana client, which reads
+    the node n."""
+    from solders.keypair import Keypair
+    from x402.mechanisms.svm.constants import SOLANA_DEVNET_CAIP2, USDC_DEVNET_ADDRESS
+    from x402.mechanisms.svm.exact import register_exact_svm_client
+    from x402.mechanisms.svm.signers import KeypairSigner
+
+    seller.network, seller.asset = SOLANA_DEVNET_CAIP2, USDC_DEVNET_ADDRESS
+    seller.pay_to, seller.extra = str(Keypair().pubkey()), {"feePayer": str(Keypair().pubkey())}
+    client = register_exact_svm_client(x402ClientSync(), KeypairSigner(Keypair()), rpc_url=n.url)
+    return present(pay(attach(KEY, client, policy=NO_POLICY, **options), seller.url).receipt).to_dict()
+
+
 @pytest.mark.parametrize(
     "switches, status",
     [
@@ -586,26 +639,22 @@ class _SolanaNode:
         ({"failed": True}, "failed"),
         ({"landed": False, "valid": False}, "failed"),
         ({"landed": False}, None),
+        ({"busy": True, "valid": False}, "settled"),  # on the second page: never "nothing moved" for want of looking
     ],
-    ids=["landed", "landed-failed", "expired-unsent", "not-yet"],
+    ids=["landed", "landed-failed", "expired-unsent", "not-yet", "second-page"],
 )
 def test_resolve_finds_a_solana_payment_by_the_payers_signature(seller, node, switches, status):
     """A Solana payment whose reply was lost, signed by x402's own Solana client (its mint and blockhash from the
     node): its id is the facilitator's signature, unknown to the payer, so resolve finds the transaction by the
     payer's own signature among the payer's transactions, and says nothing moved once its blockhash expired unsent."""
-    from solders.keypair import Keypair
-    from x402.mechanisms.svm.constants import SOLANA_DEVNET_CAIP2, USDC_DEVNET_ADDRESS
-    from x402.mechanisms.svm.exact import register_exact_svm_client
-    from x402.mechanisms.svm.signers import KeypairSigner
+    from x402.mechanisms.svm.constants import SOLANA_DEVNET_CAIP2
 
     from linkhash.provo.rails.x402 import resolve
 
     chain = _SolanaNode(**switches)
     n = node(chain)
-    seller.network, seller.asset, seller.mode = SOLANA_DEVNET_CAIP2, USDC_DEVNET_ADDRESS, "lost"
-    seller.pay_to, seller.extra = str(Keypair().pubkey()), {"feePayer": str(Keypair().pubkey())}
-    client = register_exact_svm_client(x402ClientSync(), KeypairSigner(Keypair()), rpc_url=n.url)
-    d = present(pay(attach(KEY, client, policy=NO_POLICY), seller.url).receipt).to_dict()
+    seller.mode = "lost"
+    d = _paid_on_solana(seller, n)
     assert d["outcome"]["status"] == "settlement_unknown" and d["offer"]["amount"]["currency"] == "USDC"
     chain.land(seller.payloads[-1])
     r = resolve(d, prev_hash=d["receiptHash"], signer=KEY, config=_rpc(n, SOLANA_DEVNET_CAIP2))
@@ -750,33 +799,51 @@ def test_a_payment_far_older_than_5000_blocks_is_still_found(seller, node):
     assert len(chain.calls) < 40, chain.calls  # a binary search and a window, not 50 windows
 
 
-def _toncenter(answer):
-    """A stand-in toncenter v3 API: GET /api/v3/<path>?<params>, answered by answer(path, params); every ask kept."""
-    import json
-    import threading
-    import urllib.parse
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+def _ton_receipt(body: str) -> dict:
+    """A lost TON payment's receipt, its signed body's hash as given."""
+    return {
+        "receiptId": "r",
+        "offer": {"amount": {"amount": "0.01", "currency": "TST"}},
+        "timestamps": {"railSubmittedAt": "2026-11-02T00:00:00.000Z"},
+        "railDetail": {
+            "transferMethod": "tvm",
+            "scheme": "exact",
+            "network": "tvm:-3",
+            "payer": "0:aa",
+            "tonBodyHash": body,
+        },
+    }
 
-    asked = []
 
-    class H(BaseHTTPRequestHandler):
-        def log_message(self, format, *args):
-            pass
+@pytest.mark.parametrize(
+    "description, status",
+    [
+        ({"aborted": False, "compute_ph": {"success": True}}, "settled"),
+        ({"aborted": True, "compute_ph": {"success": True}}, None),
+        ({"aborted": False, "compute_ph": {"success": False}}, None),
+        ({"aborted": True, "compute_ph": {"skipped": True, "reason": "no_gas"}}, None),
+    ],
+    ids=["succeeded", "aborted", "compute-failed", "compute-skipped"],
+)
+def test_a_ton_transaction_that_failed_isn_t_a_payment(description, status):
+    """The payer's transaction is on the chain with the body that was signed, and it failed: no token moved. Catches it
+    recorded as settled."""
+    import base64
 
-        def do_GET(self):
-            url = urllib.parse.urlsplit(self.path)
-            params = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
-            asked.append((url.path, params, self.headers.get("X-API-Key")))
-            raw = json.dumps(answer(url.path.removeprefix("/api/v3"), params)).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+    from linkhash.provo.rails.x402 import X402Lookups
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), H)
-    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
-    return f"http://127.0.0.1:{server.server_port}/api/v3", asked, server
+    body = "ab" * 32
+    found = {
+        "hash": base64.b64encode(bytes(32)).decode(),
+        "description": description,
+        "in_msg": {"message_content": {"hash": base64.b64encode(bytes.fromhex(body)).decode()}},
+    }
+    url, asked, server = toncenter(lambda path, params: {"transactions": [found]})
+    try:
+        o = X402Lookups(X402Config(toncenter_url=url)).get_outcome(_ton_receipt(body))
+    finally:
+        stop(server)
+    assert (o.status.value if o is not None else None) == status and len(asked) == 1
 
 
 def test_the_ton_search_starts_at_the_payment_and_pages():
@@ -805,21 +872,9 @@ def test_the_ton_search_starts_at_the_payment_and_pages():
             ]
         }
 
-    url, asked, server = _toncenter(transactions)
-    receipt = {
-        "receiptId": "r",
-        "offer": {"amount": {"amount": "0.01", "currency": "TST"}},
-        "timestamps": {"railSubmittedAt": "2026-11-02T00:00:00.000Z"},
-        "railDetail": {
-            "transferMethod": "tvm",
-            "scheme": "exact",
-            "network": "tvm:-3",
-            "payer": "0:aa",
-            "tonBodyHash": body,
-        },
-    }
+    url, asked, server = toncenter(transactions)
     try:
-        o = X402Lookups(X402Config(toncenter_url=url, toncenter_api_key="t-key")).get_outcome(receipt)
+        o = X402Lookups(X402Config(toncenter_url=url, toncenter_api_key="t-key")).get_outcome(_ton_receipt(body))
     finally:
         stop(server)
     assert o is not None and o.status.value == "settled" and len(asked) == 3
@@ -956,6 +1011,7 @@ def test_a_refusal_that_may_have_moved_the_money_stays_open(seller, reason, tx):
         },
         # x402.org's, its node's words after the name
         {"error_reason": "invalid_exact_evm_transaction_failed: The request took too long to respond."},
+        {"error_reason": "transaction_failed", "error_message": "504 Server Error: Gateway Timeout"},
     ],
 )
 def test_a_facilitator_s_send_that_timed_out_stays_open(seller, said):
@@ -1123,6 +1179,36 @@ def _permit2_receipt(nonce: int) -> dict:
     }
 
 
+@pytest.mark.parametrize("past, status", [(3600, "failed"), (60, None), (-3600, None)])
+def test_a_permit2_payment_past_its_deadline_failed_only_if_its_own_nonce_is_unused(node, past, status):
+    """Permit2 keeps its nonces 256 to a word, by payer. Here every other word and payer has all of them used. Catches
+    another word read for this payment's, and one that expired unused left open forever, or called failed while a block
+    may still take it."""
+    from linkhash.provo.rails.x402 import X402Lookups
+
+    nonce, receipt = 256 * 7 + 3, _permit2_receipt(256 * 7 + 3)
+    deadline = receipt["railDetail"]["deadline"] = 2_000_000_000
+
+    def rpc(method, params):
+        if method == "eth_call":
+            assert params[0]["to"] == PERMIT2 and params[0]["data"].startswith(NONCE_BITMAP)
+            asked = params[0]["data"][10:]
+            ours = _padded(receipt["railDetail"]["payer"])[2:] + format(nonce >> 8, "064x")
+            return "0x" + ("0" if asked == ours else "f") * 64
+        if method == "eth_blockNumber":
+            return hex(100)
+        if method == "eth_getBlockByNumber":
+            return {"timestamp": hex(deadline + past + 2 * (int(params[0], 16) - 100))}
+        if method == "eth_getLogs":
+            return []
+        raise AssertionError(method)
+
+    o = X402Lookups(_rpc(node(rpc))).get_outcome(receipt)
+    assert (o.status.value if o is not None else None) == status
+    if o is not None:
+        assert present(o.error).code.value == "credential_expired"
+
+
 def _two_transfers(nonce: int, ours: str | None):
     """A stand-in node whose nonce bitmap says the nonce is used, with two transfers of the amount to the seller:
     it answers null for the first one's transaction (it isn't in step with the nodes it's balanced with), and ours,
@@ -1238,7 +1324,9 @@ def test_a_failed_dry_run_is_short_funds_when_the_chain_shows_too_little(seller,
         if method == "eth_call" and params[0]["data"].startswith("0x70a08231"):  # balanceOf
             if held is None:
                 raise NodeError("the node isn't answering")
-            return "0x" + hex(held)[2:].rjust(64, "0")
+            payer = seller.payloads[-1].payload["authorization"]["from"]
+            ours = params[0]["to"].lower() == USDC.lower() and params[0]["data"][10:] == _padded(payer)[2:]
+            return "0x" + format(held if ours else 0, "064x")  # any other wallet, or token, has none
         raise NodeError("execution reverted")
 
     seller.scheme, seller.settles = (
@@ -1250,3 +1338,18 @@ def test_a_failed_dry_run_is_short_funds_when_the_chain_shows_too_little(seller,
     assert d["outcome"]["error"]["code"] == code
     if code == "insufficient_funds":
         assert "holds 0.005 USDC, less than the 0.01 USDC asked" in d["outcome"]["error"]["message"]
+
+
+@pytest.mark.parametrize("each, code", [(2500, "insufficient_funds"), (5000, "counterparty_rejected")])
+def test_a_solana_payer_s_balance_is_all_its_accounts_of_the_token(seller, node, each, code):
+    """A wallet may hold a token in several accounts. Catches a payer that holds enough told it holds too little."""
+    from x402.mechanisms.svm.constants import SOLANA_DEVNET_CAIP2
+
+    n = node(_SolanaNode(holds=each))  # in each of two accounts, for a payment of 10000
+    seller.settles = {
+        "success": False,
+        "transaction": "",
+        "error_reason": "invalid_exact_svm_transaction_simulation_failed",
+    }
+    d = _paid_on_solana(seller, n, rpc={SOLANA_DEVNET_CAIP2: n.url})
+    assert d["outcome"]["error"]["code"] == code and "getTokenAccountsByOwner" in n.methods

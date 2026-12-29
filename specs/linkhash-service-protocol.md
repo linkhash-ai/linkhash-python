@@ -9,6 +9,9 @@
 > **vault** holds the paying keys and signs only what the engine approved. This document is the wire protocol
 > between the client and both, precise enough to write a client from it alone.
 
+LinkHash's hosted policy engine and vault aren't open yet. [Join the waitlist](https://www.linkhash.ai/#join) and we'll
+notify you when they're ready.
+
 The protocol is the same for every domain: an action is whatever a domain puts to the engine, and a capability is
 what the action is done with. Payments are the domain this document's examples and §14.6 describe. The open Python
 client implements it: its generic part is `linkhash.core.services` (in the `linkhash` package), and its payments part
@@ -40,7 +43,7 @@ instance ── pays on the rail ─────────▶ seller
 instance ──POST /v1/countersign───────▶ vault       settled countersignature, once the receipt is settled
 ```
 
-A vault that only checks (the agent keeps its own keys) skips `/v1/authorize`: the agent signs, then asks
+An agent that keeps its own keys skips `/v1/authorize`: it signs the payment itself, then asks
 `/v1/check` and `/v1/countersign` as above.
 
 ---
@@ -79,7 +82,7 @@ It has exactly these six members. `nonce` is 8 random bytes in hex. Its **digest
 | Scheme | HTTPS. Plain HTTP is allowed, with a warning logged, when the host is not this machine (`localhost`, `*.localhost`, a loopback address): the client checks the engine's address and each vault's alike. The warning names the scheme, host and port only. |
 | Address | A full `https://` (or `http://`) URL with a host. A service's address (the engine's or a vault's) MUST NOT carry a user, password, query or fragment, not even an empty one; the client refuses one that does, and its error doesn't repeat the address. Logs and errors show an address only as `scheme://host:port`. A path in the address (an engine served under `/policy`, say) is put in front of every request's path, and is part of the path signed (§7): the client signs the path exactly as sent, and the server checks the path it received. |
 | Body | A JSON object, UTF-8, `Content-Type: application/json` (sent on every request, GET included). The client does not canonicalize bodies: a signature covers the exact bytes sent. |
-| Redirects | Never followed. A 3xx is answered as its own status. The request carries credentials, which another address must not be given. |
+| Redirects | Never followed. A 3xx with a JSON body is read as that status; one without is no answer (Answer format, below). The request carries credentials, which another address must not be given. |
 | Answer size | At most 4 MiB is read. A longer answer is dropped, and treated as no answer. |
 | Answer format | JSON, read strictly: no member named twice in one object, arrays and objects nested no deeper than 128, no `NaN` or `Infinity`. An answer that isn't such JSON, with a status under 400, is treated as no answer. One with an error status (400 and up) is read as that status with no body. |
 | Timeouts | 5 s per request by default, for the whole request: from connecting to the last byte of the answer. Each read is given only the time left, so an answer sent a byte at a time can't hold a request past it. A call the engine may hold for a person's answer is given longer (§11). |
@@ -248,7 +251,7 @@ linkhash-request/2
 <hex of SHA-256 of the body's bytes; of the empty string when there is no body>
 ```
 
-The engine also takes the earlier form, without a counter (§7.3). The client always sends version 2 to the engine.
+The client always sends version 2 to the engine.
 
 **Clock skew.** A timestamp too far from the server's clock is 401, `bad_signature`: keep the client's clock
 synchronized.
@@ -452,7 +455,7 @@ The engine answers anyone, and the client reads it unsigned, with no credentials
 the keys for 300 s, and reads them again at once when a token names a `kid` it doesn't hold (the engine replaced its
 key). A fresh verdict is checked only with an active key. Whoever later checks receipts needs the whole history,
 retired keys included: a retired key still checks a token issued before its retirement, and a leaked one none (PRF
-§2.1, §3.8).
+§3.8).
 
 ---
 
@@ -538,7 +541,7 @@ member and no `code`.
 |---|---|---|
 | No answer (§3), 429, any 5xx, or code `rate_limited` | **unavailable** | Nothing was decided. Ask again later, with the same idempotency key. |
 | `jwt_invalid` or `stale_label` | **renew** | Renew the JWT (§6) and send the request once more. |
-| `not_enrolled` on a signed request | **re-enroll** | If another holder replaced the key, renew with the key there is now. Otherwise the instance isn't usable: an operator issues a new token, and the instance enrolls again (§5). |
+| `not_enrolled` on a signed request | **re-enroll** | If another holder replaced the key, renew with the key there is now. Otherwise the instance isn't usable: an operator issues a new token, and the instance enrolls with it when it is next started (§5). |
 | Any other code, or a 4xx without one | **refuse** | The integration is wrong. Report it with its `code`, and fix the configuration. Don't retry. |
 | 200 with `kind: "deny"` | a verdict | Not an error: the policy refused. |
 
@@ -586,7 +589,7 @@ under a channel's deposit, a countersign request and a read may come at any time
 
 ### 14.1 The request envelope
 
-Every `POST` to the vault is signed (§7.3) and carries:
+Every `POST` to the vault is signed (§7.3). `/v1/authorize`, `/v1/check` and `/v1/read` carry:
 
 ```json
 {
@@ -600,6 +603,7 @@ Every `POST` to the vault is signed (§7.3) and carries:
 
 `kind` says what to authorize (§14.6). `intent` and `offer` are the payment's, exactly as the engine was asked.
 `policyProof` is sent only after a `policy_proof_needed` answer. The rest depends on the endpoint and the kind.
+`/v1/countersign` carries no `intent` or `offer`: its body is in §14.5, with `policyProof` added the same way.
 
 ### 14.2 `GET /v1/identity`
 
@@ -643,8 +647,9 @@ Sign (or mint) what the engine approved. The envelope (§14.1) plus what to sign
 ```
 
 What carries the authorization depends on the kind (§14.6). `countersignature` is the vault's **approved**
-countersignature (§14.7). If the vault couldn't make it, `countersignature` is `null` and `countersignatureMissing`
-says why; the authorization stands.
+countersignature (§14.7). A vault that can't make it answers a 5xx, and nothing it signed: no approved
+countersignature, no payment (§14.5). The same request may be sent again: it is the same use of the approval. A use under an earlier
+approval (a channel's voucher) leaves the member out here: `/v1/check` answers with one.
 
 Any status but 200 is a refusal: the client doesn't pay.
 
@@ -682,6 +687,7 @@ countersignature back.
 | `kind` | Rail | Sent to `/v1/authorize` | Answer carries | Sent to `/v1/check` |
 |---|---|---|---|---|
 | `x402-evm` | x402 exact on EVM; MPP's EVM method | `typedData` (below), primary type `TransferWithAuthorization` | `signature` (`0x`, 65 bytes), `address` | `typedData`, `signature` |
+| `x402-evm` | x402 exact on EVM, by Permit2 | `typedData` (`PermitWitnessTransferFrom`), its `domain`'s `version` null or left out; then, when the SDK asks for one, `typedData` (EIP-2612's `Permit`), under the same token | `signature`, `address` | `typedData` (`PermitWitnessTransferFrom`), `signature` |
 | `x402-evm` | x402 batch settlement: deposit | `typedData` (`ReceiveWithAuthorization`), `channelConfig`, `salt` | `signature`, `address` | `typedData`, `channelConfig`, `salt`, `signature` |
 | `x402-evm` | x402 batch settlement: voucher | `typedData` (`Voucher`), under the deposit's token, intent and offer | `signature` | `typedData`, `signature` |
 | `x402-svm` | x402 exact on Solana | `message`: the transaction message, base64 | `signature` (hex, 64 bytes, no `0x`), `address` | `message`, `signatures`: `{"<base58 signer>": "<hex>"}` |
@@ -703,7 +709,7 @@ another process learns the deposit's approval from its receipt.
 
 **`fields`** (Stripe) is the shared payment token's request: `{"payment_method": "pm_…", "seller_details":
 {"network_business_profile": "<profile>"}, "usage_limits": {"currency": "usd", "max_amount": <minor units>,
-"expires_at": <Unix seconds, a whole minute, no later than the token's validUntil>}, "shared_metadata": {…}}`.
+"expires_at": <Unix seconds, the token's validUntil at the latest, rounded up to the whole minute>}, "shared_metadata": {…}}`.
 
 **`card`** in an answer: `{"id", "last4", "exp_month", "exp_year", "active", "state", "currency", "limit_minor",
 "categories", "holder", "merchant_locked", "single_use", "narrowed"}`. The number and CVC come only in the answer to
@@ -788,7 +794,7 @@ nothing is added.
 | Unknown members | — | A client MUST ignore members it doesn't know, in answers, token claims and JWKS entries. |
 | Unknown codes | — | A client reads an unknown error code by its status: 429 or 5xx is unavailable; anything else is a refusal. |
 | Statements | `policy-trail/1` | The engine refuses any other `v` (400). |
-| Request signing | `linkhash-request` (no counter), `linkhash-request/2` (with a counter) | The engine takes both; a vault takes `linkhash-request`. A new form gets a new first line. |
+| Request signing | `linkhash-request` (no counter), `linkhash-request/2` (with a counter) | The client sends `linkhash-request/2` to the engine and `linkhash-request` to a vault. A new form gets a new first line. |
 | Enrollment tokens | `linkhash-enrol` | A token with another prefix is not one. |
 | Countersignatures | `vault-countersignature/1` | Named in each statement's `v`. |
 | Decision tokens | header `{"alg": "EdDSA", "typ": "JWT"}` | PRF §3.8. |

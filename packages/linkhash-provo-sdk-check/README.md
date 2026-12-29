@@ -85,7 +85,9 @@ It reads each installed SDK without calling it: its source, its classes, and the
 | stripe | An authorization's statuses and decline reasons, a dispute's statuses, a card's limit intervals and statuses, the fields Provo reads, its error classes, its client's calls |
 | lithic | A transaction's statuses, results and detailed results, a dispute's statuses, a card's states and the values Provo sends, the fields Provo reads, its error classes, its client's calls |
 | mcp | A tool result's structured content and text |
-| ap2 | The limits a mandate can carry, against those `check_chain` checks from receipts |
+| ucp-sdk | The models Provo reads a business's answers through |
+| web3 | What Provo reads EVM chains with |
+| ap2 | The limits a mandate can carry, against those Provo knows |
 
 ## Live checks: what the servers send
 

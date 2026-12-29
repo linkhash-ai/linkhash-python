@@ -15,15 +15,15 @@ from typing import TYPE_CHECKING, Any
 
 from linkhash.core.times import now_rfc3339
 
-from ..._adapters._channel_in_flight import refuse
-from ..._adapters._policy import attached
-from ..._adapters._reply import http_reply
-from ..._adapters.block._deciding import adeciding, deciding
-from ..._adapters.block._errors import NO_BLOCK, NoPaymentBlock, OnePaymentPerBlock, PolicyBlocked
-from ..._adapters.block._receipts import money
-from ..._adapters.block._refusing import refusal
-from ..._adapters.block._state import claim, current
-from ..._adapters.vault._checks import checking
+from ..._internal._channel_in_flight import refuse
+from ..._internal._policy import attached
+from ..._internal._reply import http_reply
+from ..._internal.block._deciding import adeciding, deciding
+from ..._internal.block._errors import NO_BLOCK, NoPaymentBlock, OnePaymentPerBlock, PolicyBlocked
+from ..._internal.block._receipts import money
+from ..._internal.block._refusing import refusal
+from ..._internal.block._state import claim, current
+from ..._internal.vault._checks import checking
 from . import _escrow
 from ._common import RAIL, Tokens, log
 from ._receipt import session_receipts
@@ -37,10 +37,10 @@ if TYPE_CHECKING:
     from mpp.methods.tempo.account import TempoAccount
     from mpp.methods.tempo.session.client import SessionManager
 
-    from ..._adapters._policy import Policies
-    from ..._adapters.block._block_state import BlockState
-    from ..._adapters.vault._checks import VaultChecks
-    from ..._adapters.vault._vault import Vault
+    from ..._internal._policy import Policies
+    from ..._internal.block._block_state import BlockState
+    from ..._internal.vault._checks import VaultChecks
+    from ..._internal.vault._vault import Vault
     from ...spec.receipt import Receipt
     from ._common import ChallengeLike
 
@@ -85,7 +85,7 @@ def session_transport(
         The transport.
 
     Raises:
-        TypeError: Both `transport` and `http_options` are given, or `policy` is not a policy.
+        TypeError: Both `transport` and `http_options` are given, `policy` is not a policy, or `vault` is not a vault.
     """
     import httpx
 
@@ -124,10 +124,10 @@ def session(
     """
     from mpp.methods.tempo import client as tempo
 
-    from ..._adapters.picking._marks import mark
+    from ..._internal.picking._marks import mark
 
     if (checks := checking(vault)) is not None:
-        from ..._adapters._tempo_signing import install_tempo_signing
+        from ..._internal._tempo_signing import install_tempo_signing
 
         install_tempo_signing()
         checks.prepare("mpp")
@@ -160,6 +160,23 @@ class _Session(*_BASES):
 
     async def aclose(self) -> None:
         await self._inner.aclose()
+
+    @staticmethod
+    def _forget_answers(state: BlockState) -> None:
+        for step in (state.session or {}).get("steps") or ():
+            step["answer"] = {}
+
+    @staticmethod
+    def _forget_problems(state: BlockState) -> None:
+        for step in (state.session or {}).get("steps") or ():
+            step["problem"] = {}
+
+    @staticmethod
+    def _forget_replies(state: BlockState) -> None:
+        for step in (state.session or {}).get("steps") or ():
+            step["status"] = None
+
+    forgets = (_forget_answers, _forget_problems, _forget_replies)
 
     def finish_block(self, state: BlockState, error: BaseException | None) -> list[Receipt]:
         return session_receipts(self, state, error)
@@ -211,7 +228,7 @@ class _Session(*_BASES):
         s = state.session or {}
         if state.owner not in (None, self) or any(st["action"] in REQUESTS for st in s.get("steps", ())):
             raise OnePaymentPerBlock("one paid request per payment() block")
-        if self.token_of(challenge)[1] is None:
+        if not self._payable(challenge):
             claim(state, self)
             state.aborted = self._unreadable(challenge)
             if state.session is None:
@@ -260,12 +277,23 @@ class _Session(*_BASES):
             reserved = state.authorized
             if reserved is not None and Decimal(amount["amount"]) > Decimal(reserved["amount"]):
                 return PolicyBlocked("a retried deposit for more than was decided: pay it in a new block")
+            if not self._as_decided(state, challenge):
+                return PolicyBlocked("a retried deposit to another payee, network or token than was decided")
             if (yield from self._decide_deposit(state, challenge, atomic)):
                 return refusal(state)
             step.update(deposit=atomic, validBefore=valid_before)
         step["submitted_at"] = now_rfc3339()
         s["steps"].append(step)
         return None
+
+    def _as_decided(self, state: BlockState, challenge: ChallengeLike) -> bool:
+        """Whether a fresh challenge pays whom, where and in what the policies decided on, if they have."""
+        decided = (state.decided or {}).get("offer")
+        now = self.offer_of(challenge)
+        if decided is None:
+            return True
+        same = all(decided.get(k) == now.get(k) for k in ("payTo", "network"))
+        return same and (decided["amount"] or {}).get("currency") == (now["amount"] or {}).get("currency")
 
     def _decide_deposit(
         self, state: BlockState, challenge: ChallengeLike, atomic: int

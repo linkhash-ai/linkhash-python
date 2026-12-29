@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..._adapters._install import pip
+from ..._internal._install import pip
 
 if TYPE_CHECKING:
     from pydantic import BaseModel, ValidationError

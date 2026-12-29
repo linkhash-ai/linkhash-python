@@ -1,10 +1,10 @@
 # Adding a rail
 
 This page is for adding a payment rail to Provo: what you write, what tests come with it, and what a pull request
-needs before it is merged. It is what each of the five rails here has. Read [Contributing](contributing.md) first, for
+needs before it is merged. The five rails here are built this way, with small differences named below. Read [Contributing](contributing.md) first, for
 how the tests are run.
 
-Paths that start with `_adapters/` or `spec/` are under `packages/linkhash-provo/src/linkhash/provo/`. Paths that start
+Paths that start with `_internal/` or `spec/` are under `packages/linkhash-provo/src/linkhash/provo/`. Paths that start
 with `tests/` or `scripts/` are under `packages/linkhash-provo/`. `specs/` and `docs/` are at the repository's root.
 
 **Open an issue before you start.** Say which rail, which SDK or API it is paid through, and which of the three kinds
@@ -19,7 +19,8 @@ folder's name, the enum's value and the `rail` written in every receipt are the 
 Every rail does the same four things, with the rail's own SDK or client doing the paying:
 
 1. **It hooks the client**, so the payment is seen where it is made (`attach()`).
-2. **It asks the policies before anything is signed or sent**, at the most the payment can charge.
+2. **It asks the policies before anything is signed or sent**, at the most the payment can charge. (A payment
+   channel's deposit may be signed first, by the SDK. It is decided before it is sent.)
 3. **It maps how the rail said the payment ended** to one outcome from the
    [outcome vocabulary](../specs/provo-outcome-vocabulary.md).
 4. **It writes one signed receipt** for the payment, linked to the one before.
@@ -46,23 +47,26 @@ ACP is the smallest whole rail, and the one to read beside this list. Its files,
 | `_common.py` | `RAIL`, the rail's name. `RAIL_DETAIL_KEYS`, the only keys of `railDetail` that are signed. `DEBUG_DETAIL_KEYS`, what goes to the log instead. The rail's own statuses and codes, as tables | Always |
 | `_attach.py` | `attach(signer, client, *, policy, max_amount_per_payment=None)`: hooks the client, asks the policies, and records what was sent and answered | Always |
 | `_outcome.py` | The rail's statuses and errors, mapped to an `Outcome`; and the receipt's offer | Always |
-| `_receipt.py` | The receipt for a payment block, built with `block_receipt` (`_adapters/block/_receipts.py`) | Always |
+| `_receipt.py` | The receipt for a payment block, built with `block_receipt` (`_internal/block/_receipts.py`) | Always |
 | `_checks.py` | `<Rail>Checks(RailChecks)`: what `verify` checks in this rail's receipts. It imports no SDK | Always |
 | `_conformance.py` | `pov_outcome(event)`: one rail event in, its outcome out, for the conformance vectors | Always |
-| `_resolve.py` | `resolve()` and `aresolve()`: asks the rail how an open receipt ended, and never pays again | Always |
+| `_resolve.py` | `resolve()`, and `aresolve()` too for a checkout: asks the rail how an open receipt ended, and never pays again | Always |
 | `_quote.py` | `quote()` and `aquote()`: the price, before paying. `pay()` finds them by these names | For a URL rail or a checkout |
 | `_money_back.py` | `money_back()`: refunds and reversals of a receipt's payment | If the rail can say |
 | `_credential.py` | The step that gets the payment credential a checkout is completed with | For a checkout |
 
+For cards, `_attach.py` is in each issuer's package (`rails/card/stripe/`, `rails/card/lithic/`), and `_conformance.py` in Stripe's.
+
 What `attach()` must do, in every rail:
 
 - **Refuse to pay outside a payment block** (`NoPaymentBlock`), and refuse a second payment in one block
-  (`OnePaymentPerBlock`).
-- **Ask the policies before the payment is signed or sent**, through the block's own steps in `_adapters/block/`,
+  (`OnePaymentPerBlock`). x402's SDK raises its own `PaymentError` for both, and a card outside a block a
+  `RuntimeError`.
+- **Ask the policies before the payment is signed or sent**, through the block's own steps in `_internal/block/`,
   with the rail, the payee, the offer, the instrument and the most the payment can charge. A refusal ends the payment
   with a `policy_blocked` receipt and nothing sent.
 - **Apply the rail's own cap** where it has one: the checkout and card rails take `max_amount_per_payment`
-  (`_adapters/_caps.py`), since nothing else bounds what a checkout charges.
+  (`_internal/_caps.py`), since nothing else bounds what a checkout charges.
 - **Send the block's idempotency key** wherever the rail takes one, so a retry is the same payment.
 - **Write one receipt however it ends**: paid, refused, failed, or not known yet. A payment whose end isn't known is
   an open receipt, which `resolve()` closes later.
@@ -70,10 +74,13 @@ What `attach()` must do, in every rail:
 What must hold for the whole package:
 
 - **No SDK is imported when the package is imported.** A developer installs only the SDKs of the rails they use, and
-  `provo verify` reads every rail's receipts with none installed. Import the SDK inside the functions that use it, or
+  `provo verify` reads every rail's receipts with none installed. (Only a payment channel's vouchers need one, to
+  check their signatures.) Import the SDK inside the functions that use it, or
   under `TYPE_CHECKING`.
-- **Only the keys in `RAIL_DETAIL_KEYS` are signed**, each value at most 256 characters, and none of them a secret, a
-  token or a person's details. Everything else the rail said goes to the log (`rails/_logged.py`).
+- **Only the keys in `RAIL_DETAIL_KEYS` are signed**, each value at most 256 characters (except a list of ids named in
+  `id_lists`, which is kept whole), and none of them a secret, a
+  token or a person's details. The keys in `DEBUG_DETAIL_KEYS` go to the log (`rails/_logged.py`), and the receipt names
+  them in `logged`. Any other key is dropped, and named in `dropped`.
 - **Sync and async are both there**, or the pages below say which is missing and why (MPP is async only; cards are
   sync only).
 - **The types check**: `uvx pyright` passes in `packages/linkhash-provo`, with the rail's SDK installed.
@@ -85,19 +92,19 @@ The library names its rails in these places. `grep` for an existing rail's name 
 | Where | What is added |
 |---|---|
 | `spec/names.py` | The `Rail` enum's member. `attach()` fails without it |
-| `_adapters/config/` | The rail's section of the config. Its name goes in `_TOP` and `KNOWN`, and in `RAILS` for a URL rail or `CHECKOUTS` for a checkout. The keys it takes go in `_fields.py`, and the record it's read into in `_records.py`. The function that reads it gets a file of its own, such as `_x402.py` |
+| `_internal/config/` | The rail's section of the config. Its name goes in `_TOP` and `KNOWN`, and in `RAILS` for a URL rail or `CHECKOUTS` for a checkout. The keys it takes go in `_fields.py`, and the record it's read into in `_records.py`. The function that reads it gets a file of its own, such as `_x402.py` |
 | `specs/provo-config.schema.json` | The same section, the same keys. A test holds the two equal |
-| `_adapters/setting_up/` | `setup()` reads the section and makes the client; `Rails` holds it, closes it, lists it in `list_rails()` and sends `resolve()` to it |
-| `_adapters/_options.py` and `__init__.py` | For a checkout or a card: the option a caller names it by in `pay(..., options=[...])`, exported from `linkhash.provo` |
-| `_adapters/picking/` and `_adapters/paying/` | How `pay()` picks the rail: read from a seller's 402 (a URL rail), or from the caller's options |
-| `_adapters/_discover.py` | How `discover()` learns that a site takes the rail, if a site can say |
-| `_adapters/_capabilities.py` | The rail's row: whether it quotes, resolves, reports money back, settles on-chain, and which clients it has |
-| `_adapters/_caps.py` | Its default cap for one payment |
-| `_adapters/_money_back.py` | `check_refunds()` sends the rail's receipts to its `money_back()`, if it has one |
-| `_adapters/_onchain.py` | For a rail that settles on-chain: where the transfer is read from the receipt |
-| `_adapters/vault/` | For a rail that pays through the hosted vault: the signer its SDK takes, which asks the vault to sign, in a module of its own such as `_wallets.py` or `_tempo.py`, and the kind of key `vault()` names for it in `_vault.py`. The vault's side is in [the protocol](../specs/linkhash-service-protocol.md#146-per-rail) |
-| `_adapters/_install.py` | The SDK's pinned version, and the message that says how to install it |
-| `cli/_verify.py` | `provo verify` adds the rail's `<Rail>Checks()`. Without it the rail's own checks are skipped, and nothing says so |
+| `_internal/setting_up/` | `setup()` reads the section and makes the client; `Rails` holds it, closes it, lists it in `list_rails()` and sends `resolve()` to it |
+| `_internal/_options.py` and `__init__.py` | For a checkout or a card: the option a caller names it by in `pay(..., options=[...])`, exported from `linkhash.provo` |
+| `_internal/picking/` and `_internal/paying/` | How `pay()` picks the rail: read from a seller's 402 (a URL rail), or from the caller's options |
+| `_internal/_discover.py` | How `discover()` learns that a site takes the rail, if a site can say |
+| `_internal/_capabilities.py` | The rail's row: whether it quotes, resolves, reports money back, settles on-chain, and which clients it has |
+| `_internal/_caps.py` | The cap for one payment that the checkouts and cards share, with its one default |
+| `_internal/_money_back.py` | `check_refunds()` sends the rail's receipts to its `money_back()`, if it has one |
+| `_internal/_onchain.py` | For a rail that settles on-chain: where the transfer is read from the receipt |
+| `_internal/vault/` | For a rail that pays through LinkHash's hosted vault, which isn't open yet: the signer its SDK takes, which asks the vault to sign, in a module of its own such as `_wallets.py` or `_tempo.py`, and the kind of key `vault()` names for it in `_vault.py`. The vault's side is in [the protocol](../specs/linkhash-service-protocol.md#146-per-rail) |
+| `_internal/_install.py` | The SDK's pinned version, and the message that says how to install it |
+| `spec/_rail_checks.py` | `every_rail_checks()` lists the rail's `<Rail>Checks()`, which `verify()` and `provo verify` run by default. Without it the rail's own checks are skipped, and nothing says so |
 
 ## Outcomes
 
@@ -109,7 +116,8 @@ doesn't allow fails when the receipt is built.
   [outcome vocabulary](../specs/provo-outcome-vocabulary.md). A refusal by the SDK before anything is sent is
   `validation_failed`. A status the rail doesn't define, after sending, is `settlement_unknown`, never `settled`.
 - **Money that may have moved is never reported as not moved.** When the rail can't say, the receipt is open.
-- **The mapping is a table in `_common.py`**, so the SDK checker and the conformance vectors read the same one.
+- **The mapping is a table**, in `_common.py` for a checkout, in `_outcome.py` for x402 and MPP, and in each issuer's
+  `_issuer.py` for cards, so the SDK checker and the conformance vectors read the same one.
 
 The rail ships its conformance vectors:
 
@@ -127,13 +135,12 @@ uv run provo pov-conformance linkhash.provo.rails.<rail>:pov_outcome ../../specs
 - **The pin.** The SDK's version goes in two places:
   - a dependency group in `packages/linkhash-provo/pyproject.toml`, which is `rails` unless the SDK needs a group of
     its own;
-  - `PINS` in `_adapters/_install.py`.
+  - `PINS` in `_internal/_install.py`.
 
   The library has no extras. A developer installs the SDK themselves, and the message that tells them how comes from
   `_install.py`.
 - **The install lines** in [Getting started](getting-started.md) and in `packages/linkhash-provo/README.md`, and the
-  table of [pinned SDK versions](reference.md#pinned-sdk-versions). A test holds the install lines equal to
-  `_install.py`.
+  table of [pinned SDK versions](reference.md#pinned-sdk-versions).
 - **The SDK checker.** `packages/linkhash-provo-sdk-check` says whether an installed SDK still has everything Provo
   reads from it. To add the SDK:
   1. Add a module for it, listing each class, field and refusal the rail reads, as a table.
@@ -152,7 +159,7 @@ A rail is merged with all of these. Every command runs from `packages/linkhash-p
 |---|---|---|
 | The rail's own, offline | `tests/unit/rails/<rail>/` | Payments that settle, that the rail refuses, that fail, and whose end isn't known, each with the receipt it writes. A policy's refusal, with nothing sent. The rail's cap, if it has one. A retry with the same idempotency key. A second payment in one block, refused. `quote()`, `resolve()` and `money_back()`, where the rail has them. Sync and async |
 | Every status and error | `tests/unit/rails/<rail>/` | Each row of the rail's mapping gives the outcome the vocabulary says, and a status the rail doesn't define gives the default |
-| What is signed | `tests/unit/rails/<rail>/` | `railDetail` holds only `RAIL_DETAIL_KEYS`; the rest is logged, not signed |
+| What is signed | `tests/unit/rails/<rail>/` | `railDetail` holds only `RAIL_DETAIL_KEYS`; `DEBUG_DETAIL_KEYS` are logged, and the rest is dropped, by name |
 | The rail's checks | `tests/unit/rails/<rail>/` and `tests/unit/rails/test_one_chain.py` | `<Rail>Checks` passes the rail's own receipts and fails one whose `railDetail` disagrees with its offer. A chain with every rail's receipts verifies |
 | Conformance | `tests/unit/core/test_conformance.py` | The rail's vectors pass |
 | With the other rails | `tests/unit/rails/` (`test_setup*.py`, `test_pick.py`, `test_pay_options.py`, `test_rail_caps.py`, `test_money_back.py`, and `test_checkout_pay.py` for a checkout) | The rail is set up from a config, picked by `pay()`, capped, and its refunds reported, as the others are |
@@ -216,7 +223,7 @@ own. A rail that needs a new field on every receipt is a change to the format, a
 - [ ] The policies are asked before anything is signed or sent, and a refusal sends nothing.
 - [ ] Every status and error the rail defines has a row in its mapping, a vector, and a test.
 - [ ] `railDetail` signs only the listed keys, and no secret, token or personal detail.
-- [ ] `provo verify` runs the rail's checks, with no SDK installed.
+- [ ] `provo verify` runs the rail's checks, with no SDK installed (but for a payment channel's vouchers).
 - [ ] The whole suite passes offline, `scripts/test_installs.py` passes, and the lint and the types are clean.
 - [ ] The live tests ran, and their output is in the pull request.
 - [ ] The SDK checker knows the SDK, at the same pinned version.

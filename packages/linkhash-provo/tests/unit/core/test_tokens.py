@@ -93,6 +93,7 @@ def _edited(path, value):
     "receipt_, decision_, why",
     [
         (receipt(), {**DECISION, "decisionId": "dec_2"}, "decisionId"),
+        (receipt(), {**DECISION, "kind": "deny"}, "the decision token's kind isn't its decision's"),
         (receipt(), {**DECISION, "policyId": "org"}, "policyId"),
         (receipt(), {**DECISION, "policyVersion": 2}, "policyVer"),
         (receipt(agent=OTHER), DECISION, "the receipt's own key"),  # local: another agent's token
@@ -102,7 +103,27 @@ def _edited(path, value):
     ],
 )
 def test_what_a_token_check_catches(receipt_, decision_, why):
-    assert why in check(token(), keys=KEYS, receipt=receipt_, decision=decision_)
+    assert why in str(check(token(), keys=KEYS, receipt=receipt_, decision=decision_))
+
+
+@pytest.mark.parametrize("refused", ["deny", "ask"])
+def test_a_refusal_s_token_doesn_t_stand_for_an_approval(refused):
+    """A policy service signs its refusals too. Catches one put beside a decision written as "allow"."""
+    issuers = {ENGINE.fingerprint: ENGINE.public_key()}
+    found = check(signed_by(ENGINE, kind=refused), keys=KEYS, issuers=issuers, receipt=receipt(), decision=ENFORCED)
+    assert found == "the decision token's kind isn't its decision's"
+
+
+def test_a_token_signed_as_another_algorithm_s_or_expired_before_it_was_issued_is_refused():
+    """The issuer's own signature is over both. Catches a header's alg unread (a token says EdDSA, or isn't one), and
+    a token whose times run backwards."""
+    for alg in ("none", "HS256", "ES256", None):
+        other = signed_by(SIGNER, header={**HEADER, "alg": alg})
+        found = check(other, keys=KEYS, receipt=receipt(), decision=DECISION)
+        assert found == "a decision token is signed with EdDSA", alg
+    backwards = signed_by(SIGNER, exp=NOW - 1)
+    found = check(backwards, keys=KEYS, receipt=receipt(submitted=None), decision=DECISION)
+    assert found == "the decision token's iat and exp aren't times"
 
 
 def test_a_payment_submitted_within_the_clock_skew_after_expiry_still_checks():
@@ -133,11 +154,16 @@ ENGINE = LocalSigner(bytes(range(2, 34)))  # a policy service's key
 ENFORCED = decision("allow", decision_id="dec_1", policy_id="trip-42", policy_version=1, policy_mode="enforce")
 
 
+def signed_by(issuer: RecordSigner, header: dict = HEADER, **claimed) -> str:
+    """A token for the agent's payment that `issuer` really signed, with this header and these claims changed."""
+    claims = {**read(token())[1], "iss": issuer.fingerprint, **claimed}
+    signing_input = f"{b64(canonicalize(header))}.{b64(canonicalize(claims))}".encode("ascii")
+    return f"{signing_input.decode('ascii')}.{b64(issuer.sign(signing_input))}"
+
+
 def issued_by(issuer: RecordSigner) -> str:
     """A token for the agent's payment, as a policy service issues one: iss its key, agentFp the agent's."""
-    claims = {**read(token())[1], "iss": issuer.fingerprint}
-    signing_input = f"{b64(canonicalize(HEADER))}.{b64(canonicalize(claims))}".encode("ascii")
-    return f"{signing_input.decode('ascii')}.{b64(issuer.sign(signing_input))}"
+    return signed_by(issuer)
 
 
 def test_a_policy_service_s_decision_is_checked_against_the_issuers_given_alone():
@@ -180,9 +206,7 @@ def engine_history(**times: str) -> EngineKeyHistory:
 
 def issued_by_lasting(issuer: RecordSigner, seconds: int) -> str:
     """A policy service's token that lasts `seconds` (exp - iat), issued at NOW."""
-    claims = {**read(token())[1], "iss": issuer.fingerprint, "exp": NOW + seconds}
-    signing_input = f"{b64(canonicalize(HEADER))}.{b64(canonicalize(claims))}".encode("ascii")
-    return f"{signing_input.decode('ascii')}.{b64(issuer.sign(signing_input))}"
+    return signed_by(issuer, exp=NOW + seconds)
 
 
 def test_a_policy_service_s_key_given_with_its_history_is_held_to_it():

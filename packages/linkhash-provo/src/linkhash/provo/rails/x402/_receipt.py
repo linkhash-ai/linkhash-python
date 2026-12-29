@@ -2,23 +2,22 @@
 
 from __future__ import annotations
 
-import dataclasses
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import TYPE_CHECKING, cast
 
 from linkhash.core.canonical import canonicalize, i_json, sha256_hex_prefixed
 from linkhash.core.signing import RecordSigner
 
-from ..._adapters._replay import answered_at
-from ..._adapters.block._receipts import block_receipt, money
-from ..._adapters.block._refusing import refused_outcome
-from ...spec.models import Money
+from ..._internal._replay import answered_at
+from ..._internal.block._receipts import block_receipt, money
+from ..._internal.block._refusing import refused_outcome
+from ...spec.models import EXACT, Money, holdable
 from ...spec.outcome import ErrorCode, FinalityClass, Outcome, PendingReason, Stage, Status
 from ...spec.receipt import Receipt, allowed_detail
 from .._logged import logged
 from ._balance import holding
-from ._common import DEBUG_DETAIL_KEYS, RAIL_DETAIL_KEYS, _atomic, _unknown, token
+from ._common import ANSWER_KEYS, DEBUG_DETAIL_KEYS, RAIL_DETAIL_KEYS, _atomic, _unknown, token
 from ._outcome import (
     SIMULATION_FAILED,
     no_reply,
@@ -30,7 +29,7 @@ from ._outcome import (
 )
 
 if TYPE_CHECKING:
-    from ..._adapters.block._block_state import BlockState
+    from ..._internal.block._block_state import BlockState
     from ._common import HttpResponse, Requirements
 
 
@@ -41,13 +40,19 @@ class _Receipts:
     assets: dict
     sdk_spend_controls: bool
 
+    @staticmethod
+    def _forget_answer(state: BlockState) -> None:
+        state.settle = state.response = None
+
+    forgets = (_forget_answer,)
+
     def finish_block(self, state: BlockState, error: BaseException | None) -> Receipt | list[Receipt] | None:
         if state.batch is not None and state.sent:  # a payment channel's: one receipt per step
             return self._batch_receipts(state)
         outcome, offer, detail = self._outcome(state, state.response, error)
         if outcome is None:
             return None
-        return self._receipt(state.key, state.prev_hash, state, offer, outcome, detail)
+        return self._receipt(state, offer, outcome, detail)
 
     def _outcome(
         self, state: BlockState, response: HttpResponse | None, error: BaseException | None
@@ -85,7 +90,10 @@ class _Receipts:
         symbol, decimals = self._token(asset, network)
 
         def said(n: int) -> str:
-            return f"{Decimal(n).scaleb(-decimals).normalize():f} {symbol}" if decimals is not None else f"{n} units"
+            if decimals is None:
+                return f"{n} units"
+            with localcontext(EXACT):  # whatever precision the host set
+                return f"{Decimal(n).scaleb(-decimals).normalize():f} {symbol}"
 
         return Outcome.failed(
             ErrorCode.INSUFFICIENT_FUNDS,
@@ -136,7 +144,7 @@ class _Receipts:
         settle = state.settle
         if settle is not None:
             for k, v in settle.items():  # the facilitator's words, but never over what was signed or offered
-                if v is not None:
+                if v is not None and k in ANSWER_KEYS:
                     detail.setdefault(k, v)
             return self._settle_outcome(settle, req, cast("dict", offer))  # req's offer: there is one
         if response is not None and response.status_code == 402:  # refused after it was sent
@@ -149,15 +157,13 @@ class _Receipts:
     def _settle_outcome(self, settle: dict, req: Requirements, offer: dict) -> Outcome:
         return settle_answer(settle, str(req.scheme), offer["amount"], self._reported(settle, req))
 
-    def _receipt(
-        self, key: str, prev_hash: str | None, state: BlockState, offer: dict | None, outcome: Outcome, detail: dict
-    ) -> Receipt:
+    def _receipt(self, state: BlockState, offer: dict | None, outcome: Outcome, detail: dict) -> Receipt:
         kept, debug = allowed_detail(detail, RAIL_DETAIL_KEYS, DEBUG_DETAIL_KEYS)
         req = state.requirements
         signed = (state.lookup or {}).get("amountAtomic")  # set once the payment was signed
         settle = state.settle or {}
         receipt = block_receipt(
-            dataclasses.replace(state, key=key, prev_hash=prev_hash),
+            state,
             self.signer,
             rail="x402",
             outcome=outcome,
@@ -203,8 +209,12 @@ class _Receipts:
         detail = {**base, "channelAction": "voucher", "cumulativeAmount": b["cumulative"]}
         detail["voucherSignature"] = b["signature"]
         charged = (extra.get("channelState") or {}).get("chargedCumulativeAmount")
-        if charged is not None:
-            detail["acceptedCumulative"] = str(charged)
+        if (
+            (settle or {}).get("success")
+            and not b.get("unread")
+            and _counted(charged, extra.get("chargedAmount"), b, req)
+        ):
+            detail["acceptedCumulative"] = charged
         if extra.get("chargedAmount") is not None:
             detail["chargedAmount"] = str(extra["chargedAmount"])
         outcome = self._voucher_outcome(settle, response, req, detail)
@@ -291,8 +301,11 @@ class _Receipts:
         one answer says the same: a payment's decision and its receipt, a quote and pay(q)'s receipt."""
         atomic = _atomic(req)
         expires = _offered_at(state) + timedelta(seconds=int(req.max_timeout_seconds or 60))
+        extra = getattr(req, "extra", None) or {}
+        # only EVM tokens move by Permit2, and the SDK ignores it for x402 version 1, whose networks aren't CAIP-2 names
+        by_permit2 = str(req.network).startswith("eip155:") and extra.get("assetTransferMethod") == "permit2"
         return {
-            "amount": self._money(atomic, req),
+            "amount": holdable(self._money(atomic, req)),
             "network": str(req.network),
             "payTo": req.pay_to,
             # the seller's terms as sent: their free-form extra may carry a float, which a receipt can't
@@ -302,6 +315,7 @@ class _Receipts:
             "expires": expires.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
             "decimals": self._token(req.asset, str(req.network))[1],
             "asset": req.asset,  # the token's contract, for a vault to check what it signs; not in the receipt
+            "transferMethod": "permit2" if by_permit2 else None,
         }
 
     def _money(self, atomic: int | str, req: Requirements) -> dict:
@@ -313,7 +327,7 @@ class _Receipts:
         """The facilitator's own report of the settled amount, when it gives one."""
         raw = settle.get("amount")
         try:
-            return self._money(int(raw), req) if raw not in (None, "") else None
+            return holdable(self._money(int(raw), req)) if raw not in (None, "") else None
         except (TypeError, ValueError):
             return None
 
@@ -328,3 +342,12 @@ def _offered_at(state: BlockState) -> datetime:
     if state.offered_at is None:
         state.offered_at = answered_at() or datetime.now(UTC)
     return state.offered_at
+
+
+def _counted(total: object, charged: object, batch: dict, req: Requirements) -> bool:
+    """Whether the SDK takes the answer's running total as its own: the one before this request, plus what it says it
+    charged, at most the price. Else the SDK stays where it was."""
+    if not all(isinstance(n, str) and n.isascii() and n.isdecimal() for n in (total, charged)):
+        return False
+    price, most = _atomic(req), int(batch["cumulative"])
+    return int(str(charged)) <= price and int(str(total)) == most - price + int(str(charged))

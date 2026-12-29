@@ -172,7 +172,8 @@ def verify(
         receipts: The receipts, as dicts or their JSON text.
         public_keys: The agents' public keys. An agent whose key was replaced gives its keys as a list, oldest first.
         checks: The checks beside the payment checks. None, the default, runs every rail's own checks (x402, MPP,
-            ACP, UCP and cards), none of which needs its rail's SDK. Give a list for exactly those, such as
+            ACP, UCP and cards). None needs its rail's SDK, except to check a payment channel's vouchers (`x402[evm]`
+            for x402's, `pympp[tempo]` for MPP's). Give a list for exactly those, such as
             `[X402Checks(), MandateChecks(...)]`, or `()` for none. Each has `check_chain(chain)` and, optionally,
             `check_chains(chains)` for what spans chains (see `ChainChecks`). `Report.rail_checks` names those that
             ran.
@@ -210,6 +211,8 @@ def verify(
 
     Raises:
         ValueError: `anchors=` or `publications=` is given with `links=False`, or a vault key is given twice.
+        ImportError: A check needs a package that isn't installed, which the message says how to install. Nothing is
+            said of the receipts.
     """
     vaults_hex = vault_keys(vaults)
     if anchors is not None and not links:

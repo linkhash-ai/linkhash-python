@@ -107,7 +107,7 @@ def by_one_of(
     if isinstance(named, str):  # it names the key that signed it: that key, or none
         mine = [key for key in given if key.fingerprint == named]
         if not mine:
-            return f"no vault key given (vaults) for {named[:80]}"
+            return f"no vault key given (vaults) for {named[:80]!r}"
         return _by(found, mine[0], evidenced_at, over)
     problem = "no vault key given (vaults)"
     for key in given:  # one made before vaults named their key: any vault given may have signed it

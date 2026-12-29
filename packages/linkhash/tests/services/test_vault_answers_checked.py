@@ -102,6 +102,25 @@ def test_a_countersignature_that_isn_t_the_vault_s_over_this_payment_is_none(eng
         vault.close()
 
 
+def test_an_authorization_whose_countersignature_is_null_is_none(engine, tmp_path):
+    """Catches a null in the countersignature's place read as an answer that needs none, and the payment made on it."""
+    vault = VaultStandIn()
+    real = http_sender(vault.url, 5.0)
+
+    def nulled(method, path, body, headers):
+        status, answer = real(method, path, body, headers)
+        return status, {**answer, "countersignature": None} if path == "/v1/authorize" and status == 200 else answer
+
+    try:
+        instance, token, claims = approval(engine, tmp_path)
+        with pytest.raises(PolicyServiceError, match="isn't its countersignature"):
+            RemoteVault(vault.url, instance=instance, send=nulled).authorize(
+                {"kind": "test", "token": token, "payload": {"to": "x"}}, claims
+            )
+    finally:
+        vault.close()
+
+
 @pytest.mark.parametrize("name,wrong", WRONG, ids=[name for name, _ in WRONG])
 def test_a_settled_countersignature_that_isn_t_the_vault_s_over_this_receipt_is_none(engine, tmp_path, name, wrong):
     vault = VaultStandIn()

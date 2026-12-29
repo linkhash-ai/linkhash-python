@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from linkhash.core.times import parse_rfc3339
 
-from ..._adapters._conformance import as_carried
+from ..._internal._conformance import as_carried
 from ...spec.outcome import Outcome
 from ._outcome import answered, paid
 

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from ...._internal._header_key import header_key
 from ....spec.outcome import ErrorCode
-from .._common import CardView, Charge, _get
+from .._common import CardView, Charge, _get, charge_ids
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -107,8 +108,8 @@ class StripeIssuer:
         params: dict = {"card": card_id, "limit": 100}
         if since is not None:
             params["created"] = {"gte": since}
-        listed = self.stripe.v1.issuing.authorizations.list(params=params).data  # newest first, to the second
-        return [charge_of(a) for a in reversed(listed)]
+        listed = self.stripe.v1.issuing.authorizations.list(params=params)  # newest first, to the second
+        return [charge_of(a) for a in reversed(list(listed.auto_paging_iter()))]
 
     def charge(self, charge_id: str) -> Charge:
         """Read one charge again.
@@ -155,7 +156,7 @@ class StripeIssuer:
                 "metadata": {"provo_idempotency_key": key[:500]},
                 **({"financial_account_v2": self.financial_account} if self.financial_account else {}),
             },
-            options={"idempotency_key": f"provo-card:{key}"[:255]},
+            options={"idempotency_key": f"provo-card:{header_key(key)}"[:255]},
         )
         return _card(card)
 
@@ -197,16 +198,19 @@ class StripeIssuer:
         """
         self.stripe.v1.issuing.cards.update(card_id, params={"status": "canceled"})
 
-    def _authorization(self, auth_id: str) -> Any:
-        """Read an authorization once for both its refunds and its disputes."""
-        if getattr(self, "_read", (None,))[0] != auth_id:
-            self._read = (auth_id, self.stripe.v1.issuing.authorizations.retrieve(auth_id))
+    def _transactions(self, settled: dict) -> list:
+        """Read the Issuing transactions of every charge a settled receipt names, once for both its refunds and its
+        disputes."""
+        ids = charge_ids(settled.get("railDetail") or {})[0] or [settled["railReference"]]
+        if getattr(self, "_read", (None,))[0] != ids:
+            read = [self.stripe.v1.issuing.authorizations.retrieve(i) for i in ids]
+            self._read = (ids, [t for a in read for t in _get(a, "transactions") or []])
         return self._read[1]
 
     def refunds(self, settled: dict, receipts: list[dict]) -> list[tuple[str, int]]:
-        """Read the merchant's refunds of a settled receipt's charge.
+        """Read the merchants' refunds of a settled receipt's charges.
 
-        Stripe lists them on the authorization itself, as Issuing transactions of type `refund`.
+        Stripe lists them on each authorization itself, as Issuing transactions of type `refund`.
 
         Args:
             settled: The settled receipt, as a dict.
@@ -215,15 +219,14 @@ class StripeIssuer:
         Returns:
             `(reference, minor)` for each refund.
         """
-        auth = self._authorization(settled["railReference"])
         return [
             (_get(t, "id"), abs(int(_get(t, "amount") or 0)))
-            for t in _get(auth, "transactions") or []
+            for t in self._transactions(settled)
             if _get(t, "type") == "refund"
         ]
 
     def disputes(self, settled: dict) -> list[tuple[str, str, int | None]]:
-        """Read the disputes (chargebacks) on a settled receipt's charge.
+        """Read the disputes (chargebacks) on a settled receipt's charges.
 
         Stripe disputes a capture, not the authorization, so this reads each capture's disputes.
 
@@ -233,12 +236,12 @@ class StripeIssuer:
         Returns:
             `(reference, state, minor)` for each dispute. The state is `"open"`, `"won"` or `"lost"` (lost or expired).
         """
-        auth = self._authorization(settled["railReference"])
         out = []
-        for t in _get(auth, "transactions") or []:
+        for t in self._transactions(settled):
             if _get(t, "type") != "capture":
                 continue
-            for x in self.stripe.v1.issuing.disputes.list(params={"transaction": _get(t, "id"), "limit": 100}).data:
+            listed = self.stripe.v1.issuing.disputes.list(params={"transaction": _get(t, "id"), "limit": 100})
+            for x in listed.auto_paging_iter():
                 status = _get(x, "status")
                 out.append((_get(x, "id"), DISPUTE_STATES.get(status, "open"), _get(x, "amount")))
         return out

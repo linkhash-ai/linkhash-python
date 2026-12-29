@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, cast
 
-from ..._adapters._quote import by_status, unreachable
-from ..._adapters.block._deciding import decide, local_decision
-from ..._adapters.block._payment import quote_verdict, quoting
+from ..._internal._quote import by_status, unreachable
+from ..._internal.block._deciding import decide, local_decision
+from ..._internal.block._payment import quote_verdict, quoting
 from ...spec.outcome import ErrorCode
 from ...spec.quote import Quote, QuoteStatus
 from ...spec.receipt import offer_object

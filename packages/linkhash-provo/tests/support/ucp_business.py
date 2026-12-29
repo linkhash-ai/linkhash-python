@@ -14,14 +14,15 @@ UCP_AGENT = {"UCP-Agent": 'profile="https://agent.example/.well-known/ucp"'}
 
 
 class Business:
-    """mode: ok | async | escalate | 3ds | declined | gone | error | lost | conflict | bad. keeps_payment: keep the
-    payment a create names and return it in every checkout, without credentials, as UCP's sample business does
+    """mode: ok | async | escalate | 3ds | declined | gone | error | busy | lost | conflict | bad. keeps_payment: keep
+    the payment a create names and return it in every checkout, without credentials, as UCP's sample business does
     (UCP's checkout carries payment.instruments); else its checkouts carry none."""
 
     def __init__(self, total: int | str = 89900, *, keeps_payment=False):
         self.mode, self.completes, self.seen_keys, self.state, self.total = "ok", 0, [], "ready_for_complete", total
         self.keeps_payment, self.payment = keeps_payment, None
         self.seen_payments = []
+        self.currency = "USD"  # what its checkouts are priced in
         self.adjustments = []  # the order's post-order events (refunds, returns, disputes), as Get Order shows them
         self.handlers = {}  # the payment handlers its checkouts name (ucp.payment_handlers): Stripe's, say
 
@@ -30,7 +31,7 @@ class Business:
             "ucp": {"version": "2026-08-25", "status": "success", "payment_handlers": dict(self.handlers)},
             "id": "chk_1",
             "status": status or self.state,
-            "currency": "USD",
+            "currency": self.currency,
             "line_items": [],
             "totals": [{"type": "subtotal", "amount": self.total}, {"type": "total", "amount": self.total}],
             "messages": list(messages),
@@ -83,6 +84,9 @@ class Business:
             if self.mode == "error":
                 self.state = "complete_in_progress"
                 return httpx.Response(503, json={"code": "unavailable", "content": "try later"})
+            if self.mode == "busy":  # too many requests: it doesn't say whether this one ran
+                self.state = "complete_in_progress"
+                return httpx.Response(429, json={"code": "rate_limited", "content": "slow down"})
             if self.mode == "conflict":
                 return httpx.Response(409, json={"code": "idempotency_conflict", "content": "key reused"})
             if self.mode == "bad":

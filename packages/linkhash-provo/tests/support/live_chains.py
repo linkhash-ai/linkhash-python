@@ -1,6 +1,7 @@
 """Shared live-testnet helpers: the networks, the test wallets, read-only chain
-lookups, and a local seller that charges through the public x402.org
-facilitator. Not a test file; tests/integration/live/test_x402_public.py uses it."""
+lookups, and a local seller that charges through a facilitator: the public
+x402.org one, or, on Base Sepolia, the SDK's own run here with a wallet of
+yours (PROVO_BASE_FACILITATOR). Not a test file; the live x402 tests use it."""
 
 import json
 import os
@@ -26,23 +27,35 @@ from eth_utils.crypto import keccak  # noqa: E402  (where it's defined)
 from x402.extensions.eip2612_gas_sponsoring.server import (  # noqa: E402
     declare_eip2612_gas_sponsoring_extension,
 )
-from x402.extensions.eip2612_gas_sponsoring.types import EIP2612_GAS_SPONSORING_KEY  # noqa: E402
+from x402.extensions.eip2612_gas_sponsoring.types import (  # noqa: E402
+    EIP2612_GAS_SPONSORING,
+    EIP2612_GAS_SPONSORING_KEY,
+)
+from x402.facilitator import x402FacilitatorSync  # noqa: E402
 from x402.http import FacilitatorConfig, HTTPFacilitatorClientSync  # noqa: E402
 from x402.http.utils import (  # noqa: E402
     decode_payment_signature_header,
     encode_payment_required_header,
     encode_payment_response_header,
 )
-from x402.schemas import PaymentRequired, PaymentRequirements, ResourceInfo  # noqa: E402
+from x402.mechanisms.evm.batch_settlement.facilitator import BatchSettlementEvmFacilitator  # noqa: E402
+from x402.mechanisms.evm.exact import register_exact_evm_facilitator  # noqa: E402
+from x402.mechanisms.evm.signers import FacilitatorWeb3Signer  # noqa: E402
+from x402.mechanisms.evm.upto.facilitator import UptoEvmScheme as UptoEvmFacilitatorScheme  # noqa: E402
+from x402.schemas import PaymentRequired, PaymentRequirements, ResourceInfo, SupportedResponse  # noqa: E402
 from x402.schemas.v1 import PaymentRequiredV1, PaymentRequirementsV1  # noqa: E402
 
 from support.servers import Served  # noqa: E402
 
 # ---- everything needed to reuse these wallets (keys live in WALLETS_FILE) ---
 
-FACILITATOR_URL = "https://x402.org/facilitator"
+# The public facilitator: x402.org's, or another one that settles these networks (docs/testnets.md)
+FACILITATOR_URL = os.environ.get("PROVO_X402_FACILITATOR") or "https://x402.org/facilitator"
 FAUCET_URL = "https://faucet.circle.com"
 PRICE = "10000"  # 0.01 USDC (6 decimals on both networks)
+# Your own facilitator's wallet for Base Sepolia (docs/testnets.md), for when the public one can't settle there. Unset,
+# the public one settles.
+BASE_FACILITATOR_FILE = os.environ.get("PROVO_BASE_FACILITATOR")
 # The public facilitator's own sends that never went out (not the payer's): its wallet's clashing with its own other
 # sends, or its node refusing the transaction outright (as on Base Sepolia). The payer's authorization is unused
 # then, so the same payload may be settled again.
@@ -78,7 +91,7 @@ NETWORKS = {
     },
 }
 
-# TON is tested in test_x402_ton_local_facilitator.py (the public facilitator doesn't settle TON).
+# TON is tested in test_x402_ton.py (the public facilitator doesn't settle TON).
 
 WALLETS = json.loads(WALLETS_FILE.read_text())
 for _net, _fam in (("base-sepolia", "evm"), ("solana-devnet", "sol")):
@@ -157,9 +170,51 @@ def wait_for_balance(net, owner, expected, timeout=60):
 # ---- facilitator + local seller ---------------------------------------------
 
 
+class WithOwnBase:
+    """Settles Base Sepolia with the SDK's own facilitator, run here with a wallet of yours, and the rest with the
+    public one."""
+
+    def __init__(self, public: HTTPFacilitatorClientSync, wallet_file: Path):
+        net = NETWORKS["base-sepolia"]
+        self.network, self.public = net["caip2"], public
+        wallet = json.loads(wallet_file.read_text())["base_facilitator"]
+        assert int(_rpc(net["rpc"], "eth_getBalance", [wallet["address"], "latest"]), 16) > 0, (
+            f"your Base Sepolia facilitator {wallet['address']} has no test ETH for gas (docs/testnets.md)"
+        )
+        signer = FacilitatorWeb3Signer(private_key=wallet["key"], rpc_url=net["rpc"])
+        self.own = register_exact_evm_facilitator(x402FacilitatorSync(), signer, networks=self.network)
+        self.own.register([self.network], UptoEvmFacilitatorScheme(signer))
+        self.own.register([self.network], BatchSettlementEvmFacilitator(signer))
+        self.own.register_extension(EIP2612_GAS_SPONSORING)  # Permit2's one-time approval, for a payer with no ETH
+
+    def _for(self, req):
+        return self.own if str(req.network) in (self.network, "base-sepolia") else self.public
+
+    def verify(self, payload, requirements):
+        return self._for(requirements).verify(payload, requirements)
+
+    def settle(self, payload, requirements):
+        return self._for(requirements).settle(payload, requirements)
+
+    def get_supported(self) -> SupportedResponse:
+        own, public = self.own.get_supported(), self.public.get_supported()
+        others = [k for k in public.kinds if str(k.network) not in (self.network, "base-sepolia")]
+        return SupportedResponse(
+            kinds=[*own.kinds, *others],
+            extensions=sorted({*own.extensions, *public.extensions}),
+            signers={**public.signers, **own.signers},
+        )
+
+
+def a_facilitator() -> HTTPFacilitatorClientSync | WithOwnBase:
+    """What settles the live x402 payments."""
+    public = HTTPFacilitatorClientSync(FacilitatorConfig(url=FACILITATOR_URL))
+    return WithOwnBase(public, Path(BASE_FACILITATOR_FILE).expanduser()) if BASE_FACILITATOR_FILE else public
+
+
 @pytest.fixture(scope="module")
 def facilitator():
-    return HTTPFacilitatorClientSync(FacilitatorConfig(url=FACILITATOR_URL))
+    return a_facilitator()
 
 
 @pytest.fixture(scope="module")

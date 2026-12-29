@@ -23,7 +23,7 @@ The examples' issuer steps, such as issuing a card, locking it, or a test charge
 **How a card payment works:**
 
 1. **Your agent issues its own cards** at your issuer, and sets their limits: how much, how often, where.
-2. **It tells Provo which card pays,** with `provo.card(card_id, …)`, or with `cards.paying_with(card_id)` in a block. Provo reads the card. It must be active, and its smallest spending limit is the most this purchase can charge. Your policy decides at that limit, before the card is handed over.
+2. **It tells Provo which card pays,** with `provo.card(card_id, …)`, or with `cards.paying_with(card_id)` in a block. Provo reads the card. It must be active, and its smallest spending limit is the most this purchase can charge. A Stripe limit for some merchant categories only isn't counted. Your policy decides at that limit, before the card is handed over.
 3. **Your agent hands the card to the merchant** at the merchant's own checkout. That is your code, in your `charge` step.
 4. **When the payment ends,** Provo reads from the issuer the card's charges made during the payment, and signs the receipt.
 
@@ -112,7 +112,7 @@ And what `pay()` adds:
 - **`url` is the merchant's** checkout or site. It becomes the receipt's `intent.to.url`, which a policy's `merchant_allowlist` matches ([Your own limits](../limits.md)).
 - **A policy decides at the card's limit,** before the card is handed over. A card with no limit can't be checked, so a policy refuses it. A refusal raises `provo.PolicyBlocked`, and its `policy_blocked` receipt is `e.payment.receipt`.
 - **Your other options** go in the same list, in your order. `options=["x402", provo.card(card_id, charge=…)]` tries x402 first, then the card ([Pay on any rail](../getting-started.md#pay-on-any-rail)).
-- **Cards are sync.** Use `provo.pay`, not `apay`. From asyncio, pay on a thread, so the event loop isn't held while the issuer and the policy answer: `await asyncio.to_thread(provo.pay, url, rails=…, options=provo.card(…), …)`.
+- **Cards are sync.** Use `provo.pay`, not `apay`, which refuses a card with `TypeError`. From asyncio, pay on a thread, so the event loop isn't held while the issuer and the policy answer: `await asyncio.to_thread(provo.pay, url, rails=…, options=provo.card(…), …)`.
 
 With Lithic, attach your `lithic.Lithic` client instead, with `linkhash.provo.rails.card.lithic.attach`, and pay the same way. [Lithic's own part](#lithics-own-part) has an example.
 
@@ -145,7 +145,7 @@ How, at each issuer:
 - **The lowest limit goes first, whatever the price.** Provo doesn't check that the lowest limit covers the price, since a card can't ask it. A card whose limit is below the price is declined (`failed`, `limit_exceeded`), and Provo tries the next. Provo converts nothing, so limits in two currencies aren't compared. Across currencies, a limit counts only by being there.
 - **Then the next card.** A card can be declined, refused by your policy, or not charged, with nothing moved. It then has its receipt, and Provo logs it and tries the next card in that order.
 - **Provo stops** at the first card that pays, or when it can't tell whether money moved. It also stops when your charge step raises with no answer from the merchant, because the next card would go to the same merchant.
-- **Each attempt has a receipt of its own,** under the one idempotency key and linked in one chain. Save every receipt in `p.receipts`. Paying a quote of a list (`provo.pay(q)`) tries its cards the same way.
+- **Each attempt has a receipt of its own,** under the one idempotency key and linked in one chain. Save every receipt in `p.receipts`. An error that ends the call after a card was tried carries the receipts made so far, as `e.payment`. Paying a quote of a list (`provo.pay(q)`) tries its cards the same way.
 - **To choose yourself,** give one card. Or give each card its own option, `options=[provo.card(a, …), provo.card(b, …)]`, and Provo tries the options in the order given.
 
 What Provo reads as a lock, at each issuer:
@@ -318,16 +318,16 @@ A card's own details sent to a merchant's payment provider get the same warning.
 Line by line:
 
 - **`card.max_amount_per_payment`** is the card rail's own cap per payment, per currency. A card whose limit is above it, or a card with no limit, is refused (`policy_blocked`) before it is handed over.
-  - Here the cap is 50 USD. A card in any other currency is refused, since the cap names no `"default"`.
+  - Here the cap is 50 USD. A card in any other currency can charge up to 100, Provo's default, since the cap names no `"default"`. Give a `"default"` to change that.
   - With no cap written, Provo's default applies: 100 in any currency, logged each time ([The config: `provo.setup()`](../getting-started.md#the-config-provosetup)).
   - `false` turns the cap off.
 - **`stripe.issuing`** is Stripe Issuing on the card rail, through the agent's Stripe account (`stripe.secret_key`).
   - Empty, Provo only reads your cards. A key that reads Issuing will do.
   - `can_issue_cards: true` lets Provo issue and limit cards, with a key that writes. It needs `cardholder_id` (`ich_…`), the cardholder the cards are issued to.
-  - `financial_account_id` (`fa_…`) is the financial account the cards spend from, if your account has one. That is Stripe's rule ([Stripe Issuing: what to know](#stripe-issuing-what-to-know)).
+  - `financial_account_id` (`fa_…`) is the financial account the cards spend from, if your account has one. It needs `can_issue_cards: true` too. Which accounts have one is Stripe's rule ([Stripe Issuing: what to know](#stripe-issuing-what-to-know)).
 - **With Lithic,** write a `lithic` section instead of `stripe.issuing`: `{"api_key": {"env": "LITHIC_SANDBOX_KEY"}, "environment": "sandbox"}`. `environment` is `"sandbox"` or `"production"`.
   - The same switch, `can_issue_cards: true`, lets Provo issue and limit cards.
-  - `account_token` is the account new cards go to.
+  - `account_token` is the account new cards go to, with `can_issue_cards: true` only.
 - **With both issuers,** `rails=rails` pays each card at the issuer whose card ids it looks like.
 
 <!-- example:rails-card-config -->
@@ -376,9 +376,7 @@ print(p.receipt.status, json.dumps({k: p.receipt.to_dict()["railDetail"][k] for 
 ```
 <!-- /example:rails-card-config -->
 
-It prints the receipt's status, then part of its `railDetail`.
-
-It prints:
+The output is the receipt's status, then part of its `railDetail`. It prints:
 
 ```text
 settled {
@@ -457,12 +455,12 @@ print(p.receipt.to_dict()["railDetail"]["rail"], p.receipt.status)
   - for a second payment in the block (`OnePaymentPerBlock`);
   - for a card already paying in another open block;
   - for a policy's refusal (`PolicyBlocked`), or `ApprovalRequired` when your policy asks a person.
-- **The most it can charge.** The card's smallest spending limit is the receipt's `intent.maxMoney`, and what your policies check. Set a limit for each purchase. A card with none can't be checked, so it is refused under a policy or a cap.
+- **The most it can charge.** The card's smallest spending limit is the receipt's `intent.maxMoney`, and what your policies check. Set a limit for each purchase. A card with none can't be checked, so it is refused under a policy or a cap. On Stripe, a limit for some merchant categories only counts as none.
 - **Reusing a card.** Pay later purchases with the same card, and each block's receipt counts only the charges made on it during that block. Keep one open block per card at a time. An issuer may limit how many cards you issue, and its limits per card then add up across the purchases on that card. Stripe's are in [Stripe Issuing: what to know](#stripe-issuing-what-to-know).
 - **Retries.** Issue the card with an idempotency key of your own, as above, so a retried purchase gets the same card.
-- **Never recorded:** the card number and CVC. Provo never reads them through `paying_with`.
+- **Never recorded:** the card number and CVC. At Lithic, the card that `paying_with` reads comes with both, and Provo drops them.
 
-`attach()` also takes `max_amount_per_payment={currency: amount}`. It is the card rail's own cap per payment, the same as the config's cap above. On a client you attach by hand, nothing is capped unless you give one.
+`attach()` also takes `max_amount_per_payment={currency: amount}`. It is the card rail's own cap per payment, like the config's cap above, with one difference: a currency it doesn't name is refused, unless it has a `"default"`. On a client you attach by hand, nothing is capped unless you give one.
 
 ### Letting Provo issue the card
 
@@ -574,8 +572,8 @@ POV is the Provo Outcome Vocabulary, the terms receipts use for outcomes ([How i
 
 When Lithic's result is its catch-all, `DECLINED`, the reason comes from the newest event's `detailed_results` ([Lithic: what to know](#lithic-what-to-know)). The receipt's `railDetail.declineReason` says which one. For example:
 
-- `CARD_SPEND_LIMIT_EXCEEDED` and `AUTH_RULE` are `limit_exceeded`. That is POV's code for an amount or velocity cap, which a wait resets.
-- A merchant, category or country rule is `counterparty_rejected`, POV's code for a merchant rule. Those are `AUTH_RULE_BLOCKED_MCC`, `PROGRAM_USAGE_RESTRICTION` and `MERCHANT_LOCKED_CARD_ATTEMPTED_ELSEWHERE`.
+- `CARD_SPEND_LIMIT_EXCEEDED` is `limit_exceeded`, and so is `AUTH_RULE`, unless the rule is only on the merchant, category or country. That is POV's code for an amount or velocity cap, which a wait resets.
+- A merchant, category or country rule is `counterparty_rejected`, POV's code for a merchant rule. Those are `AUTH_RULE_BLOCKED_MCC`, `PROGRAM_USAGE_RESTRICTION`, `MERCHANT_LOCKED_CARD_ATTEMPTED_ELSEWHERE`, and `AUTH_RULE` for a rule only on those.
 
 **What `railDetail` records.** The example under [From a config](#from-a-config) prints part of it.
 
@@ -585,7 +583,7 @@ When Lithic's result is its catch-all, `DECLINED`, the reason comes from the new
 | `cardId`, `last4`, `cardholder` | the card, its last four digits, and who holds it at the issuer (Stripe: the cardholder; Lithic: the card's account token) |
 | `currency`, `limitMinor`, `categories` | the card's limit, in minor units of its currency, and its allowed merchant categories (Stripe) |
 | `reused` | the card was limited again for this purchase (`cards.use`) |
-| `authorizations`, `authorizationIds`, `authorizationId`, `authorizationStatus`, `approved` | how many charges the payment made, their ids, and the one the outcome rests on (a settled receipt's `railReference`) |
+| `authorizations`, `authorizationIds`, `authorizationId`, `authorizationStatus`, `approved` | how many charges the payment made, the ids of the approved ones, and the one the outcome rests on (a settled receipt's `railReference`) |
 | `captureIds`, `capturedMinor` | what was captured, in minor units |
 | `declineReason` | the issuer's reason for a decline |
 | `merchantName`, `merchantCategory`, `merchantNetworkId` | the merchant, as the issuer saw it |
@@ -663,7 +661,7 @@ pending then settled
 **Resolve a pending payment before the card pays again,** or give each purchase its own card.
 
 - A receipt that recorded a charge is resolved from that charge alone.
-- A payment still pending with no charge yet (`keep_open=True`) is resolved from the card's first charges since the payment began. The next purchase's charge can't be told apart from its own.
+- A payment still pending with no charge yet (`keep_open=True`) is resolved from every charge on the card since the payment began, added up. A later purchase's charge can't be told apart from its own.
 
 ## Refunds and disputes
 
@@ -674,11 +672,11 @@ pending then settled
 
 So Provo writes no receipt for either, and your chain records what was paid.
 
-**To see what came back, look it up, read-only.** `money_back(receipt, receipts=…, stripe_client=…)` reads the settled receipt's charge. At Lithic, pass `lithic_client=lc` instead.
+**To see what came back, look it up, read-only.** `money_back(receipt, receipts=…, stripe_client=…)` reads the settled receipt's charges. At Lithic, pass `lithic_client=lc` instead.
 
-- It returns the charge's refunds and disputes as `provo.MoneyBack` items. Each has a `kind`, the rail's `reference`, a `status`, an `amount`, and `final`, which says whether the money came back for good.
+- It returns the refunds and disputes of every charge as `provo.MoneyBack` items. Each has a `kind`, the rail's `reference`, a `status`, an `amount`, and `final`, which says whether the money came back for good.
 - A dispute that Stripe marks `expired`, or Lithic `CASE_CLOSED`, counts as lost.
-- It raises for a receipt that isn't `settled`, and when the issuer can't be read.
+- It raises for a receipt that isn't `settled`, that records no card or names only some of its charges (`linkhash-provo` 0.1.0 cut a long list), and when the issuer can't be read.
 - `provo.check_refunds(receipts, stripe_client=…, …)` does the same for every rail at once ([Money that came back: refunds and disputes](../your-chain.md#money-that-came-back-refunds-and-disputes)).
 
 Here, Stripe's test helper plays the merchant's refund:
@@ -731,7 +729,7 @@ These are Stripe's rules, not Provo's, as stripe-python 17.0.0 and Stripe's test
 - **Single-use cards on Stripe's side.** Stripe can cancel a card after its first payment (`lifecycle_controls.cancel_after.payment_count: 1`). Provo doesn't set this, since whether a card lives on is your call. It does read it: of several cards, a single-use one goes before a reusable one.
 - **Test charges you make by hand** with Stripe's test helpers stay held until captured. To release one, the `expire` test helper works. `reverse` fails for cards on a financial account.
 - **Testing a decline.** The authorization test helper declines when its `verification_data` says the CVC didn't match (`{"cvc_check": "mismatch"}`). That is `verification_failed`, and a `failed` receipt with `credential_invalid`.
-- **Testing an overcharge.** The test helper's `capture` takes a `capture_amount` above what was authorized, and captures it. The receipt is `settled` at what was captured, with the `anomalies` `settled_above_ceiling` and `settled_above_offer`, which `verify` recomputes.
+- **Testing an overcharge.** The test helper's `capture` takes a `capture_amount` above what was authorized, and captures it. The receipt is `settled` at what was captured. Above the card's own limit, it has the `anomalies` `settled_above_ceiling` and `settled_above_offer`, which `verify` recomputes.
 - **No mandate goes to the card network.** Issuing has no field that carries an AP2 mandate with a card payment, so no network checks one ([What to check, and what Provo can't](../mandates.md#what-to-check-and-what-provo-cant)). On cards, your limits are a policy ([Your own limits](../limits.md)).
 
 ### Testing against Stripe
@@ -792,7 +790,7 @@ These are Lithic's rules, not Provo's, as lithic-python 0.135.0 and Lithic's san
 
 - **Card limits.** A card's `spend_limit` is in USD cents, over a `spend_limit_duration`: `TRANSACTION`, `MONTHLY`, `ANNUALLY` or `FOREVER`. It is the most one purchase can charge, so it is the receipt's `intent.maxMoney`. `0` means the card has no limit of its own, and Provo refuses such a card under a policy or a cap.
 - **No categories on the card.** Lithic cards take no merchant categories, since Lithic does that with auth rules. So `issue` and `use` refuse `categories`, and limits in a currency other than USD (`ValueError`).
-- **Card states.** A card is `OPEN`, `PAUSED` or `CLOSED`, and `CLOSED` is for good.
+- **Card states.** A card is `OPEN`, `PAUSED` or `CLOSED`, and `CLOSED` is for good. A physical card may also be `PENDING_FULFILLMENT` or `PENDING_ACTIVATION`. Provo pays only with an `OPEN` card, and `cards.use()` opens a `PAUSED` one again. To stop a card for good, close it.
 - **Auth rules are drafts until promoted.** `auth_rules.v2.create` makes a rule's draft. A draft only shadows, which means it declines nothing. `auth_rules.v2.promote` makes it the rule's current version ([Authorization Rule Lifecycle](https://docs.lithic.com/docs/auth-rule-lifecycle)).
 - **Which rules Provo reads.** Provo reads a card's locks from the rules bound to the card itself (`auth_rules.v2.list(card_token=…)`), and only those that are active with a current version. A rule on the card's account or program isn't read. A key that can't read auth rules still pays. The card is then taken as locked to no merchant, with a warning in the log.
 - **The sandbox declines nothing for a `MERCHANT_LOCK` rule.** That holds for one you make, and for the one Lithic writes on a `MERCHANT_LOCKED` card at its first charge. Lithic's own rule results (`auth_rules.v2.list_results`) show such a rule evaluated in force, with no action. So in the sandbox, a `MERCHANT_LOCKED` card pays anywhere after its first charge.
@@ -813,7 +811,7 @@ These are Lithic's rules, not Provo's, as lithic-python 0.135.0 and Lithic's san
   Refunds are counted oldest first, and never for more than the purchase settled.
 - **Simulated merchants.** A merchant descriptor must be 1 to 25 characters, and `simulate_authorization` refuses longer ones. The simulated merchant's category is a 4-digit MCC, such as `3000` for airlines or `7011` for hotels. Its ID is `merchant_acceptor_id` ([Simulating Card Transactions](https://docs.lithic.com/docs/simulating-transactions)).
 - **Testing a decline.** The sandbox declines a merchant category it doesn't allow, such as gambling (`7995`). That is `DECLINED`, and a `failed` receipt with `counterparty_rejected`. It also declines a merchant in a sanctioned country (`merchant_acceptor_country` `IRN`) as `MERCHANT_BLACKLIST`, also `counterparty_rejected`. A `pin` isn't checked on a card that has none, so the charge is approved.
-- **Testing an overcharge.** `simulate_clearing` takes an `amount` above what was authorized, and clears it. The receipt is `settled` at that amount, with the `anomalies` `settled_above_ceiling` and `settled_above_offer`.
+- **Testing an overcharge.** `simulate_clearing` takes an `amount` above what was authorized, and clears it. The receipt is `settled` at that amount. Above the card's own limit, it has the `anomalies` `settled_above_ceiling` and `settled_above_offer`.
 - **The key and the client.** A sandbox key comes from the sandbox dashboard. Always make the client with `environment="sandbox"` when testing, since the same SDK talks to production otherwise.
 - **No mandate goes to the card network** here either. Lithic's API has no field that carries an AP2 mandate ([What to check, and what Provo can't](../mandates.md#what-to-check-and-what-provo-cant)).
 

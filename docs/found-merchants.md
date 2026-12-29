@@ -3,15 +3,13 @@
 Your config holds what you know when the app starts. A merchant the agent finds later, through a web search or because the user names it, gets a rail once it's chosen. A rail is one way of paying, such as a UCP checkout ([The rails](rails/README.md)).
 
 1. `provo.discover(site, rails=rails)` asks each site whether it takes UCP checkouts. The site's own UCP profile says whether it does, and where.
-2. `provo.setup()` takes a config you build at that moment, from what the profile says.
+2. `provo.setup()` takes a config you build at that moment, with an account of yours that one of the site's payment handlers takes.
 3. Pass `setup()` your receipt signer, so the new rail's receipts join your chain. Pass it your policies too, so your budget still decides.
 
 <!-- example:basics-found -->
 ```python
 import json
 from pathlib import Path
-
-import httpx
 
 from linkhash import provo
 
@@ -41,10 +39,9 @@ for site in found:  # each site's own UCP profile says whether it takes checkout
 print(f"{len(endpoints)} of {len(found)} take UCP checkouts")  # the agent shows them, and the user picks one
 chosen = "https://hotel-b.example"
 
-profile = httpx.get(f"{chosen}/.well-known/ucp").json()
 yours = json.loads(Path("provo.json").read_text())
 
-def rail_for_hotel(allowed):  # a rail for it, made now from its profile; your receipt key, so one chain
+def rail_for_hotel(allowed):  # a rail for it, made now; your receipt key, so one chain
     return provo.setup(
         {
             "agent": {"name": rails.agent_name},
@@ -87,11 +84,11 @@ True
 
 - its checkout endpoint, `offer.detail["endpoint"]`;
 - its payment handlers, `offer.detail["handlers"]`. Pay with one your credential step serves;
-- its signing keys.
+- its signing keys, in the profile itself.
 
 The business signs its checkouts only under UCP's AP2 extension, and only when your platform's profile lists that extension too ([A UCP checkout under the user's mandates](mandates.md#a-ucp-checkout-under-the-users-mandates)).
 
-In that case, write its keys in the new config as they are, under `business_public_keys`. They're public. Its signed checkouts are then checked against them. The example's platform is a plain one, so there's nothing to check.
+In that case, read its keys from its profile (`/.well-known/ucp`), and write them in the new config as they are, under `business_public_keys`. They're public. Its signed checkouts are then checked against them. The example's platform is a plain one, so there's nothing to check.
 
 **The lock is your policy.** Whether the agent may pay a merchant it found is your policy's call, not the rail's.
 
@@ -99,8 +96,7 @@ In that case, write its keys in the new config as they are, under `business_publ
 - To let the user add a shop, make a policy that names it too, and set up the rail with that policy, as the example does. A rail keeps the policy it was set up with.
 - `setup()` and `attach()` ask for the policy by name, so no rail is made without one being said.
 
-**Every rail, not just UCP.** No rail's config is tied to a merchant. A merchant found at run time is an argument of the call. The allowlist matches the payee's URL, origin, host, merchant id or wallet address.
-
+**Every rail, not just UCP.** No rail's config is tied to a merchant. A merchant found at run time is an argument of the call. The allowlist matches the payee's URL, origin, host or merchant id.
 
 | Rail | The merchant, in the call | What says it takes the rail | What's per merchant |
 |---|---|---|---|

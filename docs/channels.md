@@ -41,11 +41,11 @@ A channel spans many calls, so it's yours to hold. The config sets it up ([The c
 }
 ```
 
-**x402.** A network's `batch_settlement` makes the x402 SDK's batch-settlement scheme once, and registers it on every x402 client the rails make. So each `pay()` and `apay()` carries on in one channel, with its running total held in the scheme. `rails.batch_settlement[network]` is that scheme, and its own `refund(url)` closes a channel.
+**x402.** A network's `batch_settlement` makes the x402 SDK's batch-settlement scheme once, and registers it on every x402 client the rails make. So each `pay()` and `apay()` carries on in one channel, with its running total held in the scheme. That is when the seller's 402 lists `batch-settlement` before `exact`: the SDK takes the first offer it can pay. `rails.batch_settlement[network]` is that scheme, and its own `refund(url)` closes a channel.
 
 `{}` takes the SDK's defaults. The options are:
 
-- `deposit_multiplier`: the deposit, in requests' worth, when the seller names no minimum. It must be 3 or more, and is 5 when unset.
+- `deposit_multiplier`: the deposit, in requests' worth, when the seller names no minimum. It must be 3 or more, and is 5 when unset. It also sets the most a deposit can be: the SDK's cap per payment times it, which is 5 USD at the defaults.
 - `channel_salt`: which channel, as 32 bytes in hex. With the SDK's default, one payer and seller get the same channel every time.
 - `storage_folder`: a folder where the scheme keeps each channel's running total, so a restarted agent carries on. Without it, the total is kept in memory.
 
@@ -131,12 +131,13 @@ verified: True
 
 A payment can name its channel instead. `channel="new"` opens one with the seller, and the payment gives its id as `p.channel`. That id pays through the channel again, from this process or another. Both rails work alike, with rails from `setup()`:
 
-- **`pay(url, rails=rails, channel="new", …)`** opens a channel on the first rail, in the config's order, that the seller's 402 offers one on. That is x402's batch settlement on a network with `batch_settlement`, or an MPP session on a Tempo method with a `session`. Its receipts are the ones above: the deposit's, then the request's.
+- **`pay(url, rails=rails, channel="new", …)`** opens a channel on the first rail, in the config's order, that the seller's 402 offers one on. That is x402's batch settlement on a network with `batch_settlement`, or an MPP session, on the chain the seller names, when a Tempo method there has a `session`. Its receipts are the ones above: the deposit's, then the request's.
 - **`pay(url, rails=rails, channel=p.channel, …)`**, or `apay`, pays by voucher alone. A channel named by its id is never topped up.
   - A payment it holds too little for raises `ChannelRefused` before anything is signed. Its `failed` receipt says what's left.
   - A channel that is closed, unknown here, or another seller's raises `ChannelRefused` too. It makes no receipt, since the seller isn't asked.
   - Open a new channel for more.
-- **`rails.close_channel(id)`**, or `await rails.aclose_channel(id)`, closes the channel at the seller, from any process. On x402 that is the cooperative refund; on MPP, the session's close. From then on it pays nothing. `resolve_channel()` and `resolve_session()` read what came back, as above.
+- **With a remote vault, after a restart,** a channel named by its id needs nothing more, if its store outlives the process (`setup(channels=…)`, below): Provo gives the vault the deposit's receipt from the store. An open channel your client finds again without an id, such as an x402 one read from the chain, needs `vault.remember_channel(deposit_receipt)` first, or its payments are refused.
+- **`rails.close_channel(id)`**, or `await rails.aclose_channel(id)`, closes the channel at the seller, from any process. On x402 that is the cooperative refund, when something is left to give back; on MPP, the session's close. From then on it pays nothing. `resolve_channel()` and `resolve_session()` read what came back, as above.
 - **Where channels are kept.** `setup(channels=…)` takes a store that processes share, so a channel opened in one process can be paid through in another. The store has three methods:
   - `get(id)`;
   - `put(id, record)`, where a record is text;
@@ -160,11 +161,11 @@ Until the seller settles, the requests stay `pending`, and `provo ledger` counts
 ## What both rails share
 
 - **What's decided is the deposit,** at the amount it moves, by your policies, on both rails ([Your own limits](limits.md)). A voucher spends a deposit that was decided, and isn't decided again. A mandate doesn't apply to channels ([Everywhere else, your policy decides](mandates.md#everywhere-else-your-policy-decides)).
-- **A channel belongs to one writer.** A voucher carries the channel's running total, which the SDK keeps on your client. So one instance of your agent pays through it, on one chain of receipts.
-- **One request at a time goes through a channel.** Instances, tasks or threads that pay at once need a channel each: a `channel_salt` each on x402, a session each on MPP. Otherwise:
-  - **On x402,** the SDK moves a channel's running total on only when the seller answers. So payments made at once through one channel each sign the same total, and the seller keeps one of them. Linked onto one chain as they're saved, the receipts show it. `X402Checks` flags it as running totals that don't rise.
+- **A channel belongs to one writer.** A voucher carries the channel's running total, which the SDK keeps on your client. So one instance of your agent pays through it, on one chain of receipts. A channel named by its id, in a store that processes share, may be paid through by several of them, one voucher at a time ([above](#a-channel-by-its-id-from-any-process)).
+- **One request at a time goes through a channel.** With channels you don't name by id, instances, tasks or threads that pay at once need a channel each: a `channel_salt` each on x402, a session each on MPP. Otherwise:
+  - **On x402,** the SDK moves a channel's running total on only when the seller answers. So payments made at once through one channel each sign the same total, and the seller keeps one of them. Linked onto one chain as they're saved, the receipts show it: `X402Checks` flags a request at the same total as one already accepted.
   - **On MPP,** pympp refuses a second request in flight on one session, before anything is paid, so that request has no receipt. Through `apay()`, that call's `p.error` is pympp's `RuntimeError`, and `p.receipts` is empty.
-- **Each rail's checks cover its channels too.** Give `X402Checks()` or `MPPChecks()` to `verify`. They check that each voucher is signed, for its running total, by the channel's signer. Across all the receipt chains you give `verify` at once, they also check that:
+- **Each rail's checks cover its channels too.** `verify` runs `X402Checks()` and `MPPChecks()` by default. They check that each voucher is signed, for its running total, by the channel's signer. That takes the rail's SDK (`x402[evm]`, `pympp[tempo]`): without it, `verify()` raises `ImportError`, and `provo verify` exits 2. Across all the receipt chains you give `verify` at once, they also check that:
   - a channel pays out at most what was escrowed;
-  - its running totals only rise;
+  - each request's running total is above the last one the seller is shown to have accepted, or equal to it for a request that asked for nothing;
   - each on-chain movement is recorded once.

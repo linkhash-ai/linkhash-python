@@ -209,17 +209,24 @@ def test_a_passkey_assertion_for_another_text_or_too_short_doesn_t_verify():
     assert verify_assertion(authenticator.public_key(), "the text", signed)
     assert not verify_assertion(authenticator.public_key(), "another text", signed)  # its challenge is the text's
     device = ec.generate_private_key(ec.SECP256R1())
-    short = b"\0" * 36  # shorter than an RP id hash, its flags and a counter (37 bytes)
+    whole = bytes(32) + b"\x05" + bytes(4)  # an RP id hash, its flags (present and verified) and a counter: 37 bytes
+    assert verify_assertion(device.public_key(), "the text", _asserted(device, whole))
+    assert not verify_assertion(device.public_key(), "the text", _asserted(device, whole[:-1]))
+
+
+def _asserted(device: ec.EllipticCurvePrivateKey, authenticator_data: bytes) -> str:
+    """The device's own signature over "the text" with this authenticator data."""
     client = json.dumps({"type": "webauthn.get", "challenge": b64url(b"the text"), "origin": "https://a.example"})
-    raw = device.sign(short + hashlib.sha256(client.encode()).digest(), ec.ECDSA(hashes.SHA256()))
-    assert not verify_assertion(device.public_key(), "the text", assertion_text(short, client.encode(), raw))
+    signed = authenticator_data + hashlib.sha256(client.encode()).digest()
+    return assertion_text(authenticator_data, client.encode(), device.sign(signed, ec.ECDSA(hashes.SHA256())))
 
 
 def test_a_passkey_assertion_under_a_key_of_another_kind_doesn_t_verify():
-    """Ed25519 and P-256 are the kinds a passkey signs with. Catches a key of another curve accepted."""
-    signed = Authenticator().sign("the text")
-    other = ec.generate_private_key(ec.SECP384R1()).public_key()
-    assert not verify_assertion(other, "the text", signed)  # pyright: ignore[reportArgumentType]
+    """Ed25519 and P-256 are the kinds a passkey signs with. Catches a key of another curve accepted, one that made
+    the signature itself."""
+    device = ec.generate_private_key(ec.SECP384R1())
+    signed = _asserted(device, bytes(32) + b"\x05" + bytes(4))
+    assert not verify_assertion(device.public_key(), "the text", signed)  # pyright: ignore[reportArgumentType]
 
 
 # ---- a signer's signatures, checked before anyone relies on them ---------------------------------------------------
@@ -253,6 +260,17 @@ def test_a_signature_of_the_wrong_length_or_that_doesn_t_verify_is_refused(raw):
     with pytest.raises(InvalidRecordSignature) as e:
         checked_signature(_Returns(raw), b"m")  # pyright: ignore[reportArgumentType]
     assert str(e.value) == WRONG
+
+
+@pytest.mark.parametrize("kind", [None, ""])
+def test_a_signer_that_doesn_t_say_its_kind_signs_nothing_awaited_or_not(kind):
+    """Catches a record signed, awaited or not, by a signer whose kind the record can't name."""
+    signer = _Returns(KEY.sign(b"m"))
+    signer.kind = kind  # pyright: ignore[reportAttributeAccessIssue]
+    with pytest.raises(TypeError, match="has no kind"):
+        checked_signature(signer, b"m")  # pyright: ignore[reportArgumentType]
+    with pytest.raises(TypeError, match="has no kind"):
+        asyncio.run(achecked_signature(signer, b"m"))  # pyright: ignore[reportArgumentType]
 
 
 @pytest.mark.parametrize("awaited", [True, False])

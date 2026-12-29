@@ -154,6 +154,8 @@ class Outcome:
             ValueError: A field the status requires is missing, a field appears with the wrong status, or the stage
                 or finality doesn't fit.
         """
+        if not isinstance(self.rail_reference, str | None):
+            raise ValueError("railReference is a string (POV §4)")
         self._check_iff_fields()
         if self.stage is Stage.VALIDATE and self.finality_class is not FinalityClass.NONE:
             raise ValueError("a validate-stage outcome has finalityClass none (POV §6)")

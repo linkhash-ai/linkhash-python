@@ -19,6 +19,7 @@ from ._receipt_size import MAX_CANONICAL_BYTES as MAX_CANONICAL_BYTES
 from ._receipt_size import ReceiptTooLarge as ReceiptTooLarge
 from ._receipt_size import fitted
 from .anomalies import compute_anomalies
+from .models import holdable
 from .outcome import RECONCILE_WINDOW, Outcome, Status
 
 if TYPE_CHECKING:
@@ -184,7 +185,7 @@ def offer_object(offer: dict | None, rail: str) -> dict | None:
     if offer is None:
         return None
     made = {
-        "amount": offer["amount"],
+        "amount": holdable(offer["amount"]),
         "rail": rail,
         "offerRef": offer.get("offerRef"),
         "expires": offer.get("expires"),
@@ -195,18 +196,27 @@ def offer_object(offer: dict | None, rail: str) -> dict | None:
         "stripeProfile"
     ):  # a UCP checkout's: whom a Stripe token may pay; a vault issues the token to that profile alone
         made["stripeProfile"] = offer["stripeProfile"]
+    if offer.get("transferMethod"):  # x402: how the seller has the token moved, when it isn't the token's own way
+        made["transferMethod"] = offer["transferMethod"]
     return made
 
 
 @overload
-def allowed_detail(detail: None, keys: frozenset, debug_keys: frozenset = ...) -> tuple[None, dict]: ...
+def allowed_detail(
+    detail: None, keys: frozenset, debug_keys: frozenset = ..., *, id_lists: frozenset = ...
+) -> tuple[None, dict]: ...
 @overload
-def allowed_detail(detail: dict, keys: frozenset, debug_keys: frozenset = ...) -> tuple[dict, dict]: ...
-def allowed_detail(detail, keys: frozenset, debug_keys: frozenset = frozenset()) -> tuple[dict | None, dict]:
+def allowed_detail(
+    detail: dict, keys: frozenset, debug_keys: frozenset = ..., *, id_lists: frozenset = ...
+) -> tuple[dict, dict]: ...
+def allowed_detail(
+    detail, keys: frozenset, debug_keys: frozenset = frozenset(), *, id_lists: frozenset = frozenset()
+) -> tuple[dict | None, dict]:
     """Return (railDetail as it may be signed, debug fields for the log).
 
     Only the rail's declared keys with plain, short values are kept. Debug keys go to the log and are named in
-    "logged". Anything else is dropped and named in "dropped", never by value."""
+    "logged". Anything else is dropped and named in "dropped", never by value. A key in id_lists holds a list of ids,
+    which may be as long as the receipt's size allows: cut, it would name too few."""
     if detail is None:
         return None, {}
     allowed = (keys | {"rail"}) - _OWN_DETAIL_KEYS
@@ -220,7 +230,7 @@ def allowed_detail(detail, keys: frozenset, debug_keys: frozenset = frozenset())
             v is None
             or isinstance(v, bool)
             or (isinstance(v, int) and abs(v) <= 2**53 - 1)
-            or (isinstance(v, str) and len(v) <= _MAX_DETAIL_CHARS)
+            or (isinstance(v, str) and (len(v) <= _MAX_DETAIL_CHARS or k in id_lists))
         )
         if k in allowed and plain:
             kept[k] = v
@@ -300,7 +310,7 @@ def build(
         "principal": principal,
         "intent": {
             "to": dict(to) if to is not None else {"url": url},
-            "maxMoney": max_money,
+            "maxMoney": holdable(max_money),
             "purposeHash": None,
             "mandateRef": mandate_ref,
             "mandate": mandate,
@@ -313,7 +323,7 @@ def build(
         "outcome": o,
         "amountSettled": outcome.amount_settled.to_dict() if outcome.amount_settled else None,
         "railReference": outcome.rail_reference,
-        "amountReported": amount_reported,
+        "amountReported": holdable(amount_reported),
         "anomalies": None,
         "railDetail": rail_detail,
         "timestamps": {

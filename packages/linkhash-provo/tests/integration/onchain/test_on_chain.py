@@ -1,8 +1,11 @@
 """check_on_chain / OnChainChecks: a settled receipt's transaction, asked of the chain (a stand-in JSON-RPC
 node here): it must have succeeded and moved the receipt's amount of its token from its payer to its payee."""
 
+import datetime
+import gc
 import json
 import threading
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -10,8 +13,10 @@ import pytest
 pytest.importorskip("x402", reason="install with: uv run --group x402 ...")
 
 from eth_account import Account
+from support.rpc_node import NodeRefuses
 from support.sdks import needs
 from support.servers import Served, stop
+from support.toncenter import toncenter
 from support.x402_seller import NET, PAYTO, TX, USDC
 from x402 import x402ClientSync
 from x402.mechanisms.evm.exact import register_exact_evm_client
@@ -145,7 +150,7 @@ def test_what_cant_be_asked_is_unchecked_not_failed(seller, node):
     report = check_on_chain([r], rpc={NET: node.url})
     assert report.ok and "didn't answer" in report.unchecked[0][1]
     card = {**r, "railDetail": {"rail": "card"}, "receiptId": "rcpt_card"}
-    assert "not settled on an EVM chain" in check_on_chain([card], rpc={NET: node.url}).unchecked[0][1]
+    assert "names no transfer" in check_on_chain([card], rpc={NET: node.url}).unchecked[0][1]
 
 
 def test_progress_tells_each_receipt_s_result_and_each_wallet_scan_as_it_goes(seller, node):
@@ -158,7 +163,11 @@ def test_progress_tells_each_receipt_s_result_and_each_wallet_scan_as_it_goes(se
     report = check_on_chain([r, card], rpc={NET: node.url}, progress=steps.append)
     assert steps[:2] == [
         {"receiptId": r["receiptId"], "result": "confirmed", "why": None},
-        {"receiptId": "rcpt_card", "result": "unchecked", "why": "card: not settled on an EVM chain"},
+        {
+            "receiptId": "rcpt_card",
+            "result": "unchecked",
+            "why": "card: its receipt names no transfer on a chain this reads",
+        },
     ]
     scan = steps[2:]
     assert [s["result"] for s in scan][:1] == ["scanning"] and scan[0]["wallet"].lower() == f"{payer} on {NET}".lower()
@@ -189,6 +198,11 @@ def test_provo_verify_check_on_chain(seller, node, tmp_path, capsys):
     assert main([*argv, "--check-on-chain", f"{NET}={node.url}"]) == 1
     assert "NOT BACKED at line 1" in capsys.readouterr().out
     assert main([*argv, "--check-on-chain", "eip155:84532"]) == 2  # no URL
+    capsys.readouterr()
+    node.down = True  # asked, and no answer: the check couldn't run, and nothing was confirmed
+    assert main([*argv, "--check-on-chain", f"{NET}={node.url}"]) == 2
+    assert "0 confirmed, 0 not backed by the chain, 1 not checked" in capsys.readouterr().out
+    assert main([*argv, "--check-on-chain", f"eip155:1={node.url}"]) == 0  # not a network you asked about
 
 
 class Chain(Node):
@@ -255,8 +269,6 @@ def ucp_crypto_receipt(nonce, *, payer="0x" + "aa" * 20, amount="500000"):
 
 
 def test_a_ucp_crypto_receipt_is_found_by_its_nonce_and_confirmed():
-    import datetime
-
     chain = Chain()
     try:
         nonce, payer = "0x" + "cc" * 32, "0x" + "aa" * 20
@@ -275,6 +287,10 @@ def test_a_ucp_crypto_receipt_is_found_by_its_nonce_and_confirmed():
         unused = "0x" + "dd" * 32
         rep = check_on_chain([ucp_crypto_receipt(unused)], rpc={NET: chain.url})
         assert not rep.ok and "hasn't been used on-chain" in rep.mismatched[0][1]  # "settled", yet never spent
+        lapsed = ucp_crypto_receipt(unused)
+        lapsed["railDetail"]["x402ValidBefore"] = int(paid_at)  # long past, by the chain's clock: it never will be
+        rep = check_on_chain([lapsed], rpc={NET: chain.url})
+        assert not rep.ok and "expired unused" in rep.mismatched[0][1]
     finally:
         chain.close()
 
@@ -476,13 +492,49 @@ def test_ton_transfer_must_be_in_the_payers_trace():
         node.close()
 
 
+@pytest.mark.parametrize("later", [50, 300])
+def test_a_ton_payment_is_found_however_many_the_wallet_sent_since(later):
+    """Catches a true payment called a mismatch because the wallet's later transfers fill toncenter's first page: it
+    lists the newest first, of those in the times asked for."""
+    mine = {"trace_id": "T1", "destination": PAYEE_TON, "amount": "10000", "transaction_aborted": False}
+    mine["transaction_now"] = 1005  # the transfer follows the payer's transaction by seconds
+    sent = [{**mine, "trace_id": f"later{n}", "transaction_now": 1010} for n in range(later)] + [mine]
+
+    def transfers(q):
+        start, asked = int(q.get("offset", 0)), range(int(q["start_utime"]), int(q["end_utime"]) + 1)
+        inside = [x for x in sent if x["transaction_now"] in asked]
+        return {"jetton_transfers": inside[start : start + int(q["limit"])]}
+
+    tx = {"account": PAYER_TON, "now": 1000, "trace_id": "T1", "description": {"aborted": False}}
+    node = Http(get={"/transactions": lambda q: {"transactions": [tx]}, "/jetton/transfers": transfers})
+    try:
+        paid = x402_receipt(TON, "aa" * 32, token=JETTON, payer=PAYER_TON, payee=PAYEE_TON)
+        report = OnChainChecks(rpc={TON: node.url}).check_chain([paid])
+        assert report is None, report
+    finally:
+        node.close()
+
+
+def test_a_ton_wallet_with_too_many_transfers_to_list_leaves_the_payment_unchecked():
+    """A node whose list never ends. Catches a payment called a mismatch, or found, from a list read only in part."""
+    other = {"trace_id": "T2", "destination": PAYEE_TON, "amount": "10000", "transaction_aborted": False}
+    tx = {"account": PAYER_TON, "now": 1000, "trace_id": "T1", "description": {"aborted": False}}
+    pages = {"/jetton/transfers": lambda q: {"jetton_transfers": [other] * int(q["limit"])}}
+    node = Http(get={"/transactions": lambda q: {"transactions": [tx]}, **pages})
+    try:
+        paid = x402_receipt(TON, "aa" * 32, token=JETTON, payer=PAYER_TON, payee=PAYEE_TON)
+        report = check_on_chain([paid], rpc={TON: node.url}, scan_wallets=False)
+        assert report.unanswered == [paid["receiptId"]] and not report.mismatched
+        assert "not all listed" in str(report.unchecked[0][1])
+    finally:
+        node.close()
+
+
 def _at(receipt, iso="2026-11-08T10:00:00.000Z"):
     return {**receipt, "timestamps": {"createdAt": iso}}
 
 
 def test_an_evm_wallets_transfer_no_receipt_names_is_flagged_not_failed():
-    import datetime
-
     payer = "0x" + "aa" * 20
     paid_at = int(datetime.datetime(2026, 11, 8, 10, tzinfo=datetime.UTC).timestamp())
     t0 = paid_at - 1000  # block n at t0 + 2n: the receipt falls around block 500
@@ -518,6 +570,55 @@ def test_an_evm_wallets_transfer_no_receipt_names_is_flagged_not_failed():
         node.close()
 
 
+def test_a_channel_s_deposit_is_a_transfer_its_receipt_names():
+    """Catches a deposit flagged as a transfer no receipt names: its receipt is escrowed, not settled."""
+    payer, escrow = "0x" + "aa" * 20, "0x" + "ee" * 20
+    paid_at = int(datetime.datetime(2026, 11, 8, 10, tzinfo=datetime.UTC).timestamp())
+    t0 = paid_at - 1000
+    settled, deposit = "0x" + "11" * 32, "0x" + "22" * 32
+
+    def log(tx, to, block):
+        return {
+            "transactionHash": tx,
+            "blockNumber": hex(block),
+            "address": USDC,
+            "data": hex(10000),
+            "topics": [TRANSFER, word(payer), word(to)],
+        }
+
+    logs = [log(settled, PAYTO, 500), log(deposit, escrow, 510)]
+    rpc = {
+        "eth_getTransactionReceipt": lambda p: {
+            "status": "0x1",
+            "logs": [e for e in logs if e["transactionHash"] == p[0]],
+        },
+        "eth_blockNumber": lambda p: hex(2000),
+        "eth_getBlockByNumber": lambda p: {"timestamp": hex(t0 + int(p[0], 16) * 2)},
+        "eth_getLogs": lambda p: [
+            e for e in logs if int(p[0]["fromBlock"], 16) <= int(e["blockNumber"], 16) <= int(p[0]["toBlock"], 16)
+        ],
+    }
+    node = Http(rpc=rpc)
+    try:
+        bought = _at(x402_receipt(NET, settled, token=USDC, payer=payer, payee=PAYTO))
+        opened = _at(x402_receipt(NET, deposit, token=USDC, payer=payer, payee=PAYTO))
+        opened = {**opened, "receiptId": "rcpt_deposit", "outcome": {"status": "escrowed"}}
+        assert check_on_chain([bought, opened], rpc={NET: node.url}).unrecognized == []
+        for status in ("failed", "cancelled", "policy_blocked"):  # says nothing moved, and the chain says it did
+            denied = {**opened, "outcome": {"status": status}}
+            report = check_on_chain([bought, denied], rpc={NET: node.url})
+            assert [u["tx"] for u in report.unrecognized] == [deposit], status
+        alone = check_on_chain([bought], rpc={NET: node.url})
+        assert [u["tx"] for u in alone.unrecognized] == [deposit]  # its receipt left out: flagged
+        # an open payment, with no settled one beside it: its money moved, which its receipt can't say. Catches the
+        # silence that reads as "it didn't move", and a second payment
+        lost = {**bought, "railReference": None, "outcome": {"status": "settlement_unknown"}}
+        assert [u["tx"] for u in check_on_chain([lost], rpc={NET: node.url}).unrecognized] == [settled, deposit]
+        assert check_on_chain([lost], rpc={}).unrecognized == []
+    finally:
+        node.close()
+
+
 def test_a_solana_wallets_transfer_no_receipt_names_is_flagged():
     def tx(payer_delta):
         bal = lambda owner, amt: {"owner": owner, "mint": MINT, "uiTokenAmount": {"amount": str(amt)}}  # noqa: E731
@@ -528,8 +629,6 @@ def test_a_solana_wallets_transfer_no_receipt_names_is_flagged():
                 "postTokenBalances": [bal(PAYER_SOL, 50000 + payer_delta), bal(PAYEE_SOL, -payer_delta)],
             }
         }
-
-    import datetime
 
     at = int(datetime.datetime(2026, 11, 8, 10, tzinfo=datetime.UTC).timestamp())
     sigs = [
@@ -626,8 +725,6 @@ def test_the_ton_scan_reads_every_page():
 
 
 def test_the_solana_scan_goes_on_past_a_signature_with_no_block_time():
-    import datetime
-
     at = int(datetime.datetime(2026, 11, 8, 10, tzinfo=datetime.UTC).timestamp())
     sigs = [
         {"signature": "new", "blockTime": None, "err": None},  # too new to have its time yet
@@ -653,8 +750,6 @@ def test_the_solana_scan_goes_on_past_a_signature_with_no_block_time():
 def test_a_receipt_that_couldn_t_be_checked_isn_t_flagged_as_a_stranger():
     """Two receipts from one wallet: the node answers for the first's transaction, not the second's, and
     lists the wallet's transfers. The second's own transfer isn't one "no receipt names"."""
-    import datetime
-
     payer, ok, failing = "0x" + "aa" * 20, "0x" + "11" * 32, "0x" + "33" * 32
     paid_at = int(datetime.datetime(2026, 11, 8, 10, tzinfo=datetime.UTC).timestamp())
     t0 = paid_at - 1000
@@ -690,3 +785,420 @@ def test_a_receipt_that_couldn_t_be_checked_isn_t_flagged_as_a_stranger():
         assert rep.confirmed == ["rcpt_eip155"] and rep.unchecked and rep.unrecognized == [], rep
     finally:
         node.close()
+
+
+@contextmanager
+def a_wallet_s_node(moved, payer="0x" + "aa" * 20):
+    """An EVM node where `payer` made one transfer of USDC for each of `moved` (transactions), when AT was."""
+    at = int(datetime.datetime.fromisoformat(AT).timestamp())
+    logs = [
+        {
+            "transactionHash": tx,
+            "blockNumber": hex(500 + n),
+            "address": USDC,
+            "data": hex(10000),
+            "topics": [TRANSFER, word(payer), word(PAYTO)],
+        }
+        for n, tx in enumerate(moved)
+    ]
+    node = Http(
+        rpc={
+            "eth_getTransactionReceipt": lambda p: {
+                "status": "0x1",
+                "logs": [e for e in logs if e["transactionHash"] == p[0]],
+            },
+            "eth_blockNumber": lambda p: hex(2000),
+            "eth_getBlockByNumber": lambda p: {"timestamp": hex(at - 1000 + int(p[0], 16) * 2)},
+            "eth_getLogs": lambda p: [
+                e for e in logs if int(p[0]["fromBlock"], 16) <= int(e["blockNumber"], 16) <= int(p[0]["toBlock"], 16)
+            ],
+        }
+    )
+    try:
+        yield node.url
+    finally:
+        node.close()
+
+
+AT = "2026-11-08T10:00:00.000Z"
+PAID_BY, FIRST, SECOND = "0x" + "aa" * 20, "0x" + "11" * 32, "0x" + "22" * 32
+
+
+def test_a_refused_push_s_transfer_is_named_by_its_failed_receipt():
+    """The one failed payment whose money moved: MPP's push, refused by the seller after the transfer."""
+    paid = _at(x402_receipt(NET, FIRST, token=USDC, payer=PAID_BY, payee=PAYTO))
+    detail = {**paid["railDetail"], "rail": "mpp", "mode": "push", "txHash": SECOND, "currency": USDC, "chainId": 1}
+    refused = {**paid, "receiptId": "push", "railReference": None, "railDetail": detail, "offer": {"network": NET}}
+    refused["outcome"] = {"status": "failed", "error": {"code": "credential_invalid"}}
+    with a_wallet_s_node([FIRST, SECOND]) as url:
+        assert check_on_chain([paid, refused], rpc={NET: url}).unrecognized == []
+
+
+def test_one_wallet_written_two_ways_is_listed_once():
+    """Catches a settled transfer flagged, and a stray one flagged twice, when two sellers write the token's or the
+    payer's address in different letter case."""
+    paid = _at(x402_receipt(NET, FIRST, token=USDC, payer=PAID_BY, payee=PAYTO))
+    detail = {**paid["railDetail"], "asset": USDC.lower(), "payer": "0x" + "AA" * 20}
+    lost = {**paid, "receiptId": "lost", "railReference": None, "railDetail": detail}
+    lost["outcome"] = {"status": "settlement_unknown"}
+    assert USDC.lower() != USDC
+    with a_wallet_s_node([FIRST, SECOND]) as url:
+        assert [u["tx"] for u in check_on_chain([paid, lost], rpc={NET: url}).unrecognized] == [SECOND]
+
+
+def test_an_open_ton_receipt_s_transaction_is_known_by_its_trace():
+    tx = {"account": PAYER_TON, "now": 1000, "trace_id": "T1", "description": {"aborted": False}}
+    moved = {"trace_id": "T1", "transaction_hash": "jetton-wallet-s", "destination": PAYEE_TON, "amount": "10000"}
+    node = Http(
+        get={
+            "/transactions": lambda q: {"transactions": [tx]},
+            "/jetton/transfers": lambda q: {"jetton_transfers": [moved]},
+        }
+    )
+    try:
+        for status in ("pending", "settlement_unknown"):
+            open_one = _at(x402_receipt(TON, "aa" * 32, token=JETTON, payer=PAYER_TON, payee=PAYEE_TON))
+            open_one["outcome"] = {"status": status}
+            assert check_on_chain([open_one], rpc={TON: node.url}).unrecognized == []
+    finally:
+        node.close()
+
+
+def test_an_open_payment_whose_node_doesn_t_answer_is_unanswered():
+    """Its wallet's list is all there is to check of it. Catches `provo verify` exiting 0 with nothing checked."""
+    lost = _at(x402_receipt(NET, None, token=USDC, payer=PAID_BY, payee=PAYTO))
+    lost["outcome"] = {"status": "settlement_unknown"}
+    report = check_on_chain([lost], rpc={NET: "http://127.0.0.1:9"})
+    assert report.unanswered == ["rcpt_eip155"] and len(report.unscanned) == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"outcome": {"status": ["settled"]}},
+        {"railDetail": {"rail": "x402", "network": NET, "asset": USDC, "payer": ["a"]}},
+        {"railDetail": {"rail": "x402", "network": NET, "asset": ["a"], "payer": PAID_BY}},
+        {"timestamps": {"createdAt": "yesterday"}},
+    ],
+)
+def test_a_malformed_open_receipt_doesn_t_stop_the_check(change):
+    open_one = _at(x402_receipt(NET, None, token=USDC, payer=PAID_BY, payee=PAYTO))
+    open_one["outcome"] = {"status": "pending"}
+    paid = _at(x402_receipt(NET, FIRST, token=USDC, payer=PAID_BY, payee=PAYTO))
+    with a_wallet_s_node([FIRST]) as url:
+        assert check_on_chain([{**open_one, **change}, paid], rpc={NET: url}).confirmed == ["rcpt_eip155"]
+
+
+def test_a_payment_already_resolved_is_not_unanswered():
+    """The open receipt's transfer is its resolution's, which the node confirms; only the wallet's list fails."""
+    paid = _at(x402_receipt(NET, FIRST, token=USDC, payer=PAID_BY, payee=PAYTO))
+    paid["railDetail"]["resolvesReceiptId"] = "lost"
+    lost = {**paid, "receiptId": "lost", "railReference": None, "outcome": {"status": "settlement_unknown"}}
+    lost["railDetail"] = {k: v for k, v in paid["railDetail"].items() if k != "resolvesReceiptId"}
+    topics = [TRANSFER, word(PAID_BY), word(PAYTO)]
+    moved = {"transactionHash": FIRST, "address": USDC, "data": hex(10000), "topics": topics}
+    node = Http(rpc={"eth_getTransactionReceipt": lambda p: {"status": "0x1", "logs": [moved]}})
+    try:
+        report = check_on_chain([lost, paid], rpc={NET: node.url})
+    finally:
+        node.close()
+    assert report.confirmed == ["rcpt_eip155"] and len(report.unscanned) == 1 and report.unanswered == []
+
+
+def test_a_ton_payment_toncenter_refuses_to_look_up_is_unanswered():
+    """Catches the connection of toncenter's refusal (429: over its limit) left open, which fails the test."""
+
+    def over_its_limit(path, params):
+        raise NodeRefuses(429)
+
+    url, asked, server = toncenter(over_its_limit)
+    try:
+        receipt = x402_receipt(TON, "aa" * 32, token=JETTON, payer=PAYER_TON, payee=PAYEE_TON)
+        report = check_on_chain([receipt], rpc={TON: url}, scan_wallets=False)
+        gc.collect()
+    finally:
+        stop(server)
+    assert asked and report.unanswered == ["rcpt_tvm"] and report.confirmed == []
+
+
+def test_an_open_ton_receipt_whose_trace_can_t_be_read_is_unanswered():
+    """Its own transfer can't be told from another. Catches it listed as one no receipt names."""
+    moved = {"trace_id": "T1", "transaction_hash": "jetton-wallet-s", "destination": PAYEE_TON, "amount": "10000"}
+    node = Http(get={"/transactions": lambda q: 1 / 0, "/jetton/transfers": lambda q: {"jetton_transfers": [moved]}})
+    open_one = _at(x402_receipt(TON, "aa" * 32, token=JETTON, payer=PAYER_TON, payee=PAYEE_TON))
+    open_one["outcome"] = {"status": "pending"}
+    try:
+        report = check_on_chain([open_one], rpc={TON: node.url})
+    finally:
+        node.close()
+    assert report.unanswered == ["rcpt_tvm"] and report.unrecognized == []
+
+
+def test_a_malformed_settled_receipt_doesn_t_stop_the_check():
+    paid = _at(x402_receipt(NET, FIRST, token=USDC, payer=PAID_BY, payee=PAYTO))
+    bad = {**paid, "receiptId": "bad", "railDetail": {**paid["railDetail"], "payer": ["a"]}}
+    with a_wallet_s_node([FIRST]) as url:
+        report = check_on_chain([bad, paid], rpc={NET: url})
+    assert report.confirmed == ["rcpt_eip155"] and [rid for rid, _ in report.unchecked] == ["bad"]
+
+
+@pytest.mark.parametrize("status", ["settled", "pending"])
+@pytest.mark.parametrize(
+    "where, said",
+    [
+        (("railReference",), ["a"]),
+        (("railReference",), {"a": 1}),
+        (("railDetail", "payTo"), ["a"]),
+        (("railDetail", "payTo"), 5),
+        (("railDetail", "amountAtomic"), "x"),
+        (("railDetail", "amountAtomic"), ["a"]),
+        (("amountSettled", "amount"), "1e999999999"),
+    ],
+)
+def test_no_malformed_receipt_stops_the_check(where, said, status):
+    paid = _at(x402_receipt(NET, FIRST, token=USDC, payer=PAID_BY, payee=PAYTO))
+    bad = {**json.loads(json.dumps(paid)), "receiptId": "bad", "outcome": {"status": status}}
+    holder = bad if len(where) == 1 else bad.setdefault(where[0], {})
+    holder[where[-1]] = said
+    bad["offer"] = {"amount": {"amount": "0.01", "currency": "USDC"}}
+    with a_wallet_s_node([FIRST]) as url:
+        report = check_on_chain([bad, paid], rpc={NET: url})
+    assert report.confirmed == ["rcpt_eip155"]
+    if status == "settled":
+        assert "bad" in [rid for rid, _ in [*report.unchecked, *report.mismatched]]
+
+
+@pytest.mark.parametrize("item", [5, [1]])
+def test_an_item_that_isn_t_a_receipt_is_unchecked(item):
+    assert len(check_on_chain([item], rpc={}).unchecked) == 1
+
+
+def test_an_open_payment_no_receipt_of_its_rail_resolves_stays_unanswered():
+    """Catches a node that didn't answer hidden by an unrelated receipt, or by an open receipt with no id."""
+    lost = _at(x402_receipt(NET, FIRST, token=USDC, payer=PAID_BY, payee=PAYTO))
+    lost.update(receiptId="lost", outcome={"status": "settlement_unknown"})
+    other = {"receiptId": "o", "outcome": {"status": "failed"}}
+    other["railDetail"] = {"rail": "acp", "resolvesReceiptId": "lost"}
+    nameless = {**lost, "receiptId": None}
+    node = Http()
+    try:
+        report = check_on_chain([lost, other, nameless], rpc={NET: node.url})
+    finally:
+        node.close()
+    assert report.unanswered == ["lost", "None"]
+
+
+@pytest.mark.parametrize("known", [[], [{"hash": "x"}]])
+def test_an_open_ton_receipt_toncenter_doesn_t_know_yet_is_unanswered(known):
+    moved = {"trace_id": "T1", "transaction_hash": "jetton-wallet-s", "destination": PAYEE_TON, "amount": "10000"}
+    get = {
+        "/transactions": lambda q: {"transactions": known},
+        "/jetton/transfers": lambda q: {"jetton_transfers": [moved]},
+    }
+    node = Http(get=get)
+    open_one = _at(x402_receipt(TON, "aa" * 32, token=JETTON, payer=PAYER_TON, payee=PAYEE_TON))
+    open_one["outcome"] = {"status": "pending"}
+    try:
+        report = check_on_chain([open_one], rpc={TON: node.url})
+    finally:
+        node.close()
+    assert report.unanswered == ["rcpt_tvm"] and report.unrecognized == []
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        {"x402Nonce": "0xzz"},
+        {"x402Payer": "x"},
+        {"x402Asset": "x"},
+        {"x402Payer": None},
+        {"x402AmountAtomic": "9" * 5000},
+    ],
+)
+def test_no_malformed_ucp_receipt_stops_the_check(said):
+    detail = {"rail": "ucp", "x402Network": NET, "x402Asset": USDC, "x402PayTo": PAYTO, "x402Payer": PAID_BY}
+    detail.update(x402AmountAtomic="10000", x402Nonce="0x" + "11" * 32, x402ValidBefore="1790000000")
+    bad = _at({"receiptId": "bad", "outcome": {"status": "settled"}, "railDetail": {**detail, **said}})
+    paid = _at(x402_receipt(NET, FIRST, token=USDC, payer=PAID_BY, payee=PAYTO))
+    with a_wallet_s_node([FIRST]) as url:
+        report = check_on_chain([bad, paid], rpc={NET: url})
+    assert report.confirmed == ["rcpt_eip155"]
+    assert "bad" in [rid for rid, _ in [*report.unchecked, *report.mismatched]]
+
+
+def test_a_settled_receipt_that_can_t_be_checked_still_names_its_transaction():
+    paid = _at(x402_receipt(NET, FIRST, token=USDC, payer=PAID_BY, payee=PAYTO))
+    other = _at(x402_receipt(NET, "0x" + "cd" * 32, token=USDC, payer=PAID_BY, payee=PAYTO))
+    other.update(receiptId="other")
+    other["railDetail"]["payTo"] = ["a"]
+    with a_wallet_s_node([FIRST, "0x" + "cd" * 32]) as url:
+        report = check_on_chain([paid, other], rpc={NET: url})
+    assert report.unrecognized == [] and [rid for rid, _ in report.unchecked] == ["other"]
+
+
+@pytest.mark.parametrize("resolves", [None, "lost"])
+def test_a_ton_payment_whose_trace_can_t_be_read_isn_t_listed_as_unrecognized(resolves):
+    moved = {"trace_id": "T1", "transaction_hash": "jetton-wallet-s", "destination": PAYEE_TON, "amount": "10000"}
+    node = Http(get={"/transactions": lambda q: 1 / 0, "/jetton/transfers": lambda q: {"jetton_transfers": [moved]}})
+    paid = _at(x402_receipt(TON, "aa" * 32, token=JETTON, payer=PAYER_TON, payee=PAYEE_TON))
+    lost = {**json.loads(json.dumps(paid)), "receiptId": "lost", "outcome": {"status": "settlement_unknown"}}
+    paid["railDetail"]["resolvesReceiptId"] = resolves
+    try:
+        report = check_on_chain([lost, paid] if resolves else [paid], rpc={TON: node.url})
+    finally:
+        node.close()
+    assert report.unrecognized == [] and len(report.unscanned) == 1 and report.unanswered == ["rcpt_tvm"]
+
+
+UCP_PAID = {
+    "rail": "ucp",
+    "x402Network": NET,
+    "x402Asset": USDC,
+    "x402PayTo": PAYTO,
+    "x402Payer": PAID_BY,
+    "x402AmountAtomic": "10000",
+    "x402Nonce": "0x" + "11" * 32,
+    "x402ValidBefore": "1790000000",
+}
+
+
+def _ucp(**said):
+    return _at({"receiptId": "ucp", "outcome": {"status": "settled"}, "railDetail": {**UCP_PAID, **said}})
+
+
+@pytest.mark.parametrize("answer", [5, [1], {"status": "0x1", "logs": [5]}])
+def test_a_node_that_answers_nonsense_is_unanswered_not_the_receipt_s_fault(answer):
+    paid = _at(x402_receipt(NET, FIRST, token=USDC, payer=PAID_BY, payee=PAYTO))
+    node = Http(rpc={"eth_getTransactionReceipt": lambda p: answer})
+    try:
+        report = check_on_chain([paid], rpc={NET: node.url}, scan_wallets=False)
+    finally:
+        node.close()
+    assert report.unanswered == ["rcpt_eip155"] and "malformed" not in report.unchecked[0][1]
+
+
+@pytest.mark.parametrize("status", ["settled", "settlement_unknown"])
+@pytest.mark.parametrize("answer", [{"transactions": [5]}, {"transactions": [{"account": PAYER_TON, "now": "soon"}]}])
+def test_a_toncenter_that_answers_nonsense_is_unanswered(answer, status):
+    moved = {"trace_id": "T1", "transaction_hash": "jw", "destination": PAYEE_TON, "amount": "10000"}
+    node = Http(get={"/transactions": lambda q: answer, "/jetton/transfers": lambda q: {"jetton_transfers": [moved]}})
+    r = _at(x402_receipt(TON, "aa" * 32, token=JETTON, payer=PAYER_TON, payee=PAYEE_TON))
+    r["outcome"]["status"] = status
+    try:
+        report = check_on_chain([r], rpc={TON: node.url})
+    finally:
+        node.close()
+    assert set(report.unanswered) == {"rcpt_tvm"} and report.unrecognized == [] and len(report.unscanned) == 1
+
+
+def test_a_wallet_list_that_is_nonsense_is_unscanned():
+    node = Http(get={"/transactions": lambda q: 1 / 0, "/jetton/transfers": lambda q: {"jetton_transfers": [5]}})
+    r = _at(x402_receipt(TON, None, token=JETTON, payer=PAYER_TON, payee=PAYEE_TON))
+    r["outcome"]["status"] = "settlement_unknown"
+    try:
+        report = check_on_chain([r], rpc={TON: node.url})
+    finally:
+        node.close()
+    assert len(report.unscanned) == 1 and report.unanswered == ["rcpt_tvm"]
+
+
+def test_a_ucp_payment_whose_search_failed_isn_t_listed_as_unrecognized():
+    """The node fails the search by nonce, but lists the wallet's transfers, this payment's among them."""
+    with a_wallet_s_node([FIRST]) as url:
+        report = check_on_chain([_ucp()], rpc={NET: url})
+    assert report.unrecognized == [] and len(report.unscanned) == 1 and set(report.unanswered) == {"ucp"}
+
+
+def test_a_progress_callback_s_error_reaches_the_caller():
+    steps = []
+
+    def broken(step):  # fails once
+        steps.append(step)
+        if len(steps) == 1:
+            raise RuntimeError("the caller's own")
+
+    r = _at(x402_receipt(NET, FIRST, token=USDC, payer=PAID_BY, payee=PAYTO))
+    with a_wallet_s_node([FIRST]) as url, pytest.raises(RuntimeError, match="the caller's own"):
+        check_on_chain([r], rpc={NET: url}, progress=broken)
+
+
+@pytest.mark.parametrize("status", ["settled", "escrowed"])
+def test_a_settled_amount_too_long_to_write_doesn_t_stop_the_check(status):
+    r = _at(x402_receipt(NET, FIRST, token=USDC, payer=PAID_BY, payee=PAYTO))
+    r["outcome"]["status"] = status
+    r.update(offer={"amount": {"amount": "0.01"}}, amountSettled={"amount": "9" * 5000})
+    with a_wallet_s_node([FIRST]) as url:
+        report = check_on_chain([r], rpc={NET: url})
+    assert report.confirmed == [] and report.unrecognized == []
+
+
+@pytest.mark.parametrize("where", ["amountAtomic", "amountSettled"])
+@pytest.mark.parametrize("digits", [79, 5000])
+def test_an_amount_no_token_has_is_a_mismatch(where, digits):
+    """The transaction moved another amount. Catches a forged receipt passed as one that names no transfer."""
+    r = _at(x402_receipt(NET, FIRST, token=USDC, payer=PAID_BY, payee=PAYTO))
+    if where == "amountAtomic":
+        r["railDetail"]["amountAtomic"] = "1" + "0" * digits
+    else:
+        r.update(offer={"amount": {"amount": "0.01"}}, amountSettled={"amount": "9" * digits})
+    with a_wallet_s_node([FIRST]) as url:
+        report = check_on_chain([r], rpc={NET: url})
+    assert [rid for rid, _ in report.mismatched] == ["rcpt_eip155"]
+
+
+@pytest.mark.parametrize("trace", [["T1"], {"a": 1}])
+def test_a_toncenter_s_odd_trace_is_unanswered(trace):
+    moved = {"trace_id": trace, "transaction_hash": "jw", "destination": PAYEE_TON, "amount": "10000"}
+    sent = {"account": PAYER_TON, "now": 1000, "trace_id": trace}
+    node = Http(
+        get={
+            "/transactions": lambda q: {"transactions": [sent]},
+            "/jetton/transfers": lambda q: {"jetton_transfers": [moved]},
+        }
+    )
+    r = _at(x402_receipt(TON, "aa" * 32, token=JETTON, payer=PAYER_TON, payee=PAYEE_TON))
+    try:
+        report = check_on_chain([r], rpc={TON: node.url})
+    finally:
+        node.close()
+    assert set(report.unanswered) == {"rcpt_tvm"} and len(report.unscanned) == 1 and report.unrecognized == []
+
+
+@pytest.mark.parametrize("status", ["settled", "settlement_unknown"])
+def test_a_number_too_long_to_write_doesn_t_stop_the_check(status):
+    """Only a dict can hold one: the JSON reader refuses it."""
+    paid = _at(x402_receipt(NET, FIRST, token=USDC, payer=PAID_BY, payee=PAYTO))
+    bad = {**json.loads(json.dumps(paid)), "receiptId": "bad", "outcome": {"status": status}}
+    bad["railDetail"]["amountAtomic"] = 10**5000
+    with a_wallet_s_node([FIRST]) as url:
+        report = check_on_chain([bad, paid], rpc={NET: url})
+    assert report.confirmed == ["rcpt_eip155"]
+
+
+def test_a_permit2_nonce_in_hex_is_looked_for_as_its_number():
+    """Another client may write the number in hex. Catches a payment called unchecked, its transfer a stranger's."""
+    asked = []
+    node = Http(rpc={"eth_blockNumber": lambda p: hex(1000), "eth_call": lambda p: asked.append(p[0]["data"]) or 1 / 0})
+    try:
+        for nonce in ("0x111", str(0x111)):
+            report = check_on_chain([_ucp(x402TransferMethod="permit2", x402Nonce=nonce)], rpc={NET: node.url})
+            assert set(report.unanswered) == {"ucp"} and report.unrecognized == []
+    finally:
+        node.close()
+    assert asked and len(set(asked)) == 1  # one question to the chain, however the nonce is written
+
+
+@pytest.mark.parametrize("said", [{"amountAtomic": "1" + "0" * 79}, {"amountAtomic": "1" + "0" * 5000}])
+def test_a_mismatched_amount_s_own_transfer_isn_t_a_stranger_s(said):
+    """TON knows a transfer by its trace, which isn't looked up once the amount is wrong."""
+    moved = {"trace_id": "T1", "transaction_hash": "jw", "destination": PAYEE_TON, "amount": "10000"}
+    node = Http(get={"/jetton/transfers": lambda q: {"jetton_transfers": [moved]}})
+    r = _at(x402_receipt(TON, "aa" * 32, token=JETTON, payer=PAYER_TON, payee=PAYEE_TON))
+    r["railDetail"].update(said)
+    r.update(offer={"amount": {"amount": "0.01"}}, amountSettled={"amount": "0.01"})
+    try:
+        report = check_on_chain([r], rpc={TON: node.url})
+    finally:
+        node.close()
+    assert [rid for rid, _ in report.mismatched] == ["rcpt_tvm"]
+    assert report.unrecognized == [] and len(report.unscanned) == 1

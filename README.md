@@ -12,17 +12,17 @@
 pip install linkhash-provo
 ```
 
-Provo is a Python library for teams whose AI agents spend money online. 
+Provo is a Python library for teams whose AI agents spend money online.
 
 It gives you the following:
 - a standard interface for multiple payment rails, including x402, MPP, ACP, UCP, and virtual cards.
-- the ability to set payment limits
-- immutable payment receipts signed with your key and linked to the receipt before it.
+- the ability to set payment limits.
+- tamper-evident payment receipts, signed with your key and linked to the receipt before it.
 - the ability for anyone to check your agent payments with your public key.
 
-At some point someone will ask what your agents paid, to whom, and under what limits. A log that the agent wrote itself will not be sufficient evidence, and can be edited after the fact. 
+At some point someone will ask what your agents paid, to whom, and under what limits. A log that the agent wrote itself will not be sufficient evidence, since it can be edited after the fact.
 
-Provo gives each payment a receipt signed with your key and linked to the receipt before it. Anyone can check your receipts with just your public key, so an edited, forged or missing receipt shows. 
+Provo gives each payment a receipt signed with your key and linked to the receipt before it. Anyone can check your receipts with just your public key, so a receipt that was edited, forged, or removed from before the newest shows.
 
 **Status:** 0.1, alpha. The API may change.
 
@@ -82,13 +82,13 @@ Python 3.12 or later. Each rail's SDK is installed separately, at the version Pr
 
 ## Open library and hosted services
 
-The open library keeps your limits and your keys in the agent's process. That catches an honest mistake, but not an agent that misbehaves. LinkHash runs hosted services that keep the decisions and the keys where the agent can't reach them. Moving to the policy engine and the vault takes their URL and an enrollment token from LinkHash, with nothing more to install: `provo.policy(url=…, enrollment_token=…, instance_key=…, instrument=…)` in place of your limits, and `provo.vault(url=…, policy=…, instrument=…)` for the payment keys.
+The open library keeps your limits and your keys in the agent's process. That catches an honest mistake, but not an agent that misbehaves. LinkHash's hosted services, which aren't open yet, keep the decisions and the keys where the agent can't reach them. Everything in this library works without them. Once they open, moving to the policy engine and the vault takes their URL and an enrollment token from LinkHash, with nothing more to install: `provo.policy(url=…, enrollment_token=…, instance_key=…, instrument=…)` in place of your limits, and `provo.vault(url=…, policy=…, instrument=…)` for the payment keys.
 
 - **The policy engine** decides every payment outside the agent, under one policy for a whole group of agents, and signs each decision. It can ask a person before a payment goes through.
-- **The payments vault** holds the payment keys away from the agent and signs only what the engine approved. It countersigns each settled payment, and anyone can check its countersignatures.
+- **The payments vault** holds the payment keys away from the agent and signs only what the engine approved. It countersigns each payment before it is sent, and again once settled where the rail lets it, and anyone can check its countersignatures.
 - **The pay API** pays for a whole group of agents and keeps their receipts in one ledger. Agents call it through a client LinkHash provides with the service, which isn't part of this library.
 
-The library speaks to the policy engine and the vault over an [open protocol](specs/linkhash-service-protocol.md). [With LinkHash's services](docs/services.md) compares the library with and without them. Checking receipts never needs the services. To use them, [join the waitlist](https://www.linkhash.ai/#join).
+The library speaks to the policy engine and the vault over an [open protocol](specs/linkhash-service-protocol.md). [With LinkHash's services](docs/services.md) compares the library with and without them. Checking receipts never needs the services. [Join the waitlist](https://www.linkhash.ai/#join) and we'll notify you when they're ready.
 
 ## Documentation
 

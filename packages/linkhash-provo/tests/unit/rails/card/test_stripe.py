@@ -12,7 +12,7 @@ stripe = pytest.importorskip("stripe", reason="install with: uv run --group rail
 from support.stripe_issuing import FakeIssuing  # noqa: E402
 from support.values import present  # noqa: E402
 
-from linkhash.provo import NO_POLICY, LocalSigner, Money, payment, verify  # noqa: E402
+from linkhash.provo import NO_POLICY, LocalSigner, Money, payment, seal, verify  # noqa: E402
 from linkhash.provo.rails.card.stripe import CardChecks, attach, resolve  # noqa: E402
 
 SEED = bytes(range(32))
@@ -226,3 +226,58 @@ def test_one_open_block_per_card_and_cancel(issuing):
         with payment(agent_name="a", idempotency_key="inner", prev_hash=None), pytest.raises(RuntimeError):
             cards.use(card_id, Money("5.00", "USD"))  # the card is paying in the outer block
     assert cards.cancel(card_id) and issuing.cards[card_id]["status"] == "canceled"
+
+
+def test_every_page_of_a_card_s_charges_is_counted(issuing):
+    """Catches a purchase counted from Stripe's first page of 100 charges."""
+    cid = issuing.own_card(None)
+    with payment(agent_name="trip-agent", idempotency_key="k", prev_hash=None) as p:
+        attach(LocalSigner(SEED), client(issuing), policy=NO_POLICY).paying_with(cid, merchant="Example Air")
+        for _ in range(120):
+            issuing.charge(cid)
+    r = present(p.receipt).to_dict()
+    assert r["railDetail"]["authorizations"] == 120
+    assert r["amountSettled"] == {"amount": "141540", "currency": "USD"}  # 120 captures of 1179.50
+
+
+def test_a_card_is_issued_with_the_limit_categories_and_account_you_give(issuing):
+    """What Stripe is asked for: max_money in all, not for each charge, in your categories only, from the financial
+    account you name; and use() keeps the categories. Catches a card that may spend more, elsewhere, or from another
+    account."""
+    cards = attach(
+        LocalSigner(SEED),
+        client(issuing),
+        policy=NO_POLICY,
+        issuing=True,
+        cardholder=HOLDER,
+        financial_account="fa_trips",
+    )
+    airlines = {"categories": ["airlines_air_carriers"], "merchant": "Example Air"}
+    with payment(agent_name="a", idempotency_key="k1", prev_hash=None):
+        card = cards.issue(Money("1180.00", "USD"), **airlines)
+    with payment(agent_name="a", idempotency_key="k2", prev_hash=None):
+        cards.use(card.id, Money("20.00", "USD"), **airlines)
+    asked, again = issuing.forms
+    limit, category = "spending_controls[spending_limits][0]", "spending_controls[allowed_categories][0]"
+    assert (asked[f"{limit}[amount]"], asked[f"{limit}[interval]"]) == ("118000", "all_time")
+    assert (again[f"{limit}[amount]"], again[f"{limit}[interval]"]) == ("2000", "per_authorization")
+    assert asked[category] == again[category] == "airlines_air_carriers"
+    assert asked["financial_account_v2"] == "fa_trips"
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        (lambda r: r.update(railReference="iauth_another"), "railReference isn't the card's authorization"),
+        (lambda r: r["railDetail"].update(cardId="card_123"), "railDetail.cardId isn't a stripe card id"),
+    ],
+    ids=["another-charge", "not-a-card"],
+)
+def test_the_checks_catch_a_receipt_that_names_another_charge_or_no_card(issuing, change, why):
+    """Catches a receipt, signed as any other, that says it settled by a charge its card never made."""
+    signer = LocalSigner(SEED)
+    r = present(buy(attach(signer, client(issuing), policy=NO_POLICY, issuing=True, cardholder=HOLDER))).to_dict()
+    change(r)
+    body = {k: v for k, v in r.items() if k not in ("prevReceiptHash", "receiptHash", "signature")}
+    report = verify([seal(body, None, signer)], [signer.public_key()], checks=[CardChecks()])
+    assert not report.ok and why in present(report.error)

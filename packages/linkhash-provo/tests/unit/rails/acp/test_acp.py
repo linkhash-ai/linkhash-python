@@ -2,7 +2,9 @@
 answers as the 2026-04-17 spec says, in each way a checkout can end."""
 
 import asyncio
+import contextlib
 import json
+from typing import Any
 
 import pytest
 
@@ -12,7 +14,7 @@ from support.acp_merchant import BASE, Merchant  # noqa: E402
 from support.values import present  # noqa: E402
 
 from linkhash.provo import NO_POLICY, LocalSigner, payment, verify  # noqa: E402
-from linkhash.provo.rails.acp import ACPChecks, aresolve, attach, resolve  # noqa: E402
+from linkhash.provo.rails.acp import ACPChecks, aresolve, attach, delegate_payment, resolve  # noqa: E402
 
 SEED = bytes(range(32))
 
@@ -91,10 +93,73 @@ def test_a_completed_checkout(merchant):
     assert r["railDetail"]["paymentMethodType"] == "card"  # with what (display details only, when sent)
 
 
+@pytest.mark.parametrize("paying", [False, True])
+def test_every_request_carries_the_headers_acp_requires(paying):
+    """ACP requires an Idempotency-Key on every POST and an API-Version on every request, and a merchant may refuse one
+    without. Catches a checkout that can't be opened there, and a header of yours replaced."""
+    seen: list = []
+
+    def answer(request):
+        seen.append(request)
+        return httpx.Response(200, json={"id": "cs_1", "status": "ready_for_payment", "currency": "usd", "totals": []})
+
+    http = httpx.Client(base_url=BASE, transport=httpx.MockTransport(answer))
+    shop = attach(LocalSigner(SEED), http, policy=NO_POLICY)
+    with payment(agent_name="a", idempotency_key="k1", prev_hash=None) if paying else contextlib.nullcontext():
+        shop.post("/checkout_sessions", json={})
+        shop.post("/checkout_sessions", json={})  # another checkout, not that one's repeat
+        shop.post("/checkout_sessions/cs_1", json={})
+        shop.post("/agentic_commerce/delegate_payment", json={})
+        shop.get("/checkout_sessions/cs_1")
+        shop.post("/checkout_sessions", json={}, headers={"Idempotency-Key": "mine", "API-Version": "2099-01-01"})
+        shop.get("/elsewhere")
+    *made, read, own, other = [(r.headers.get("Idempotency-Key"), r.headers.get("API-Version")) for r in seen]
+    assert len({key for key, _ in made}) == 4 and all(key and version == "2026-04-17" for key, version in made)
+    assert read == (None, "2026-04-17") and own == ("mine", "2099-01-01") and other == (None, None)
+
+
+@pytest.mark.parametrize("handlers", [(), ("stripe",), ("adyen", "stripe")])
+def test_a_delegated_token_names_the_one_handler_the_session_has(handlers):
+    """ACP requires complete's payment_data to name the payment handler. Catches a session's only handler left unnamed,
+    one picked where the choice is yours, and your own replaced."""
+    psp = httpx.Client(base_url=BASE, transport=httpx.MockTransport(lambda r: httpx.Response(201, json={"id": "vt"})))
+    named = [{"id": f"h_{name}", "psp": name} for name in handlers]
+    session = {
+        "id": "cs_1",
+        "currency": "usd",
+        "totals": [{"type": "total", "amount": 100}],
+        "capabilities": {"payment": {"handlers": named}},
+    }
+    card = {"type": "card"}
+    step: Any = delegate_payment(psp, payment_method=card, merchant_id="shop")
+    assert step(session).get("handler_id") == ("h_stripe" if len(handlers) == 1 else None)
+    mine: Any = delegate_payment(psp, payment_method=card, merchant_id="shop", payment_data={"handler_id": "mine"})
+    assert mine(session)["handler_id"] == "mine"
+
+
+@pytest.mark.parametrize("yours", [None, "2099-01-01"])
+def test_resolving_asks_in_the_version_acp_requires(merchant, yours):
+    """Through a client that isn't attached, as resolve() takes. Catches the merchant refusing the question."""
+    merchant.mode = "lost"
+    unknown = present(checkout(merchant))
+    asked = []
+
+    def answer(request):
+        asked.append(request.headers.get("API-Version"))
+        return httpx.Response(500)
+
+    headers = {"API-Version": yours} if yours else {}
+    signer, transport = LocalSigner(SEED), httpx.MockTransport(answer)
+    resolve(unknown, prev_hash=None, signer=signer, http=httpx.Client(transport=transport, headers=headers))
+    http = httpx.AsyncClient(transport=transport, headers=headers)
+    asyncio.run(aresolve(unknown, prev_hash=None, signer=signer, http=http))
+    assert asked == [yours or "2026-04-17"] * 2
+
+
 def test_each_ending_and_one_chain(merchant):
     signer = LocalSigner(SEED)
     chain, prev = [], None
-    for mode in ["ok", "auth", "declined", "bad", "inflight", "error", "lost"]:
+    for mode in ["ok", "auth", "declined", "bad", "inflight", "error", "processing", "lost"]:
         m = Merchant()
         m.mode = mode
         r = checkout(m, key=f"k-{mode}", prev=prev)
@@ -109,6 +174,7 @@ def test_each_ending_and_one_chain(merchant):
         ("failed", "validation_failed"),  # a protocol error: nothing charged
         ("settlement_unknown", "timeout"),  # the original complete is still running
         ("settlement_unknown", "rail_unavailable"),  # 5xx after complete: it may have charged
+        ("settlement_unknown", "rail_unavailable"),  # processing_error, with a 4xx: it may have charged too
         ("settlement_unknown", "rail_unavailable"),  # no reply (the block caught the timeout, so its cause is unseen)
     ]
     assert chain[1]["outcome"]["pendingReason"] == "payer_action"
@@ -132,6 +198,17 @@ def test_cancel_and_no_checkout(merchant):
         return p.receipt
 
     assert asyncio.run(browse()) is None  # shopping isn't paying
+
+
+@pytest.mark.parametrize("status", ["completed", "complete_in_progress", None])
+def test_a_cancel_the_merchant_didn_t_make_isn_t_recorded_as_cancelled(merchant, status):
+    """Catches a cancel taken as done from its HTTP status alone, when the session says its order was placed (or doesn't
+    say that it's canceled)."""
+    merchant.uncanceled = merchant.session(status, order=status == "completed") if status else {}
+    r = present(checkout(merchant, cancel=True)).to_dict()
+    o = r["outcome"]
+    assert (o["status"], o["error"]["code"]) == ("failed", "validation_failed")
+    assert o["error"]["message"] == "the merchant didn't confirm the cancel"
 
 
 def test_resolve_asks_the_merchant_again():
@@ -241,3 +318,23 @@ def test_your_own_block_gets_its_reply_from_the_rail():
     p.response left empty (no reply) unless you set it."""
     p = paid(Merchant())
     assert p.response.status_code == 200 and p.response.json()["status"] == "completed"
+
+
+def test_an_allowance_decided_for_one_session_completes_no_other(merchant):
+    """The policy decided one session's allowance: a complete of another session is refused, unsent. Catches what was
+    allowed for one checkout paying another, whatever that one's total."""
+    from linkhash.provo import PolicyBlocked, policy
+
+    shop = attach(
+        LocalSigner(SEED),
+        httpx.Client(base_url=BASE, transport=httpx.MockTransport(merchant)),
+        policy=policy(policy_id="t", max_per_tx={"USD": "10"}),
+    )
+    allowance = {"max_amount": 500, "currency": "usd", "checkout_session_id": "cs_small"}
+    body = {"payment_method": {"type": "card"}, "allowance": allowance}
+    with payment(agent_name="a", idempotency_key="k", prev_hash=None) as p:
+        shop.post("/checkout_sessions", json={})  # cs_1, at 899 USD
+        shop.post("/agentic_commerce/delegate_payment", json=body)  # 5 USD, for another session: allowed
+        with pytest.raises(PolicyBlocked, match="the delegated allowance is for cs_small, not cs_1"):
+            shop.post("/checkout_sessions/cs_1/complete", json={"payment_data": {}})
+    assert merchant.completes == 0 and present(p.receipt).status == "policy_blocked"

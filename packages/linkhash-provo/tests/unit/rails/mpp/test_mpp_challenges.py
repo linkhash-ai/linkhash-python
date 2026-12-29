@@ -79,6 +79,29 @@ def test_pympp_gets_only_the_challenge_the_policy_checked(seller):
     assert r["amountSettled"] == {"amount": "0.01", "currency": "pathUSD"} and seller.paid == 1
 
 
+def test_your_order_of_challenges_is_kept(seller):
+    """order_challenges= is pympp's own option, for which of a seller's challenges to pay. Catches it dropped, and the
+    seller's first paid instead."""
+    seller.asks = [tempo_ask("20000"), tempo_ask("10000")]
+    cheapest = attach(
+        LocalSigner(SEED),
+        [payer()],
+        policy=NO_POLICY,
+        order_challenges=lambda found: sorted(found, key=lambda c: int(c.challenge.request["amount"])),
+    )
+    r = present(pay(cheapest, seller.url)).to_dict()
+    assert r["amountSettled"] == {"amount": "0.01", "currency": "pathUSD"} and seller.paid == 1
+
+
+def test_only_the_origins_you_allow_are_paid(seller):
+    """allowed_origins= is pympp's own option, for which sellers may be paid. Catches it dropped, and any paid."""
+    elsewhere = attach(LocalSigner(SEED), [payer()], policy=NO_POLICY, allowed_origins=["https://api.example.com"])
+    pay(elsewhere, seller.url, raises=Exception)
+    assert seller.paid == 0
+    here = attach(LocalSigner(SEED), [payer()], policy=NO_POLICY, allowed_origins=[seller.url.removesuffix("/data")])
+    assert present(pay(here, seller.url)).to_dict()["outcome"]["status"] == "settled" and seller.paid == 1
+
+
 def test_a_retry_in_the_same_block_isn_t_paid(seller):
     """The block's one attempt was refused: its receipt says so, and a retry inside it
     would be paid under that receipt. It needs a block of its own."""
@@ -189,12 +212,24 @@ def test_an_x402_offer_paid_through_pympp():
 
 
 @needs("x402")
-def test_tokens_pympp_knows_are_read():
-    from mpp.methods.evm import CELO_USDC
+@pytest.mark.parametrize(
+    "token, network, symbol",
+    [
+        ("BASE_USDC", "eip155:8453", "USDC"),
+        ("BASE_SEPOLIA_USDC", "eip155:84532", "USDC"),
+        ("CELO_USDC", "eip155:42220", "USDC"),
+        ("CELO_USDT", "eip155:42220", "USDT"),
+        ("CELO_SEPOLIA_USDC", "eip155:11142220", "USDC"),
+    ],
+)
+def test_tokens_pympp_knows_are_read(token, network, symbol):
+    """Catches a token's amount read with the wrong decimals: a receipt, and a limit, off by orders of magnitude."""
+    from mpp.methods import evm
 
-    s = X402OfferSeller(network="eip155:42220", asset=CELO_USDC.address)
+    asset = getattr(evm, token)
+    s = X402OfferSeller(network=network, asset=asset.address)
     try:
-        r = present(pay(attach(LocalSigner(SEED), [evm_payer(CELO_USDC)], policy=NO_POLICY), s.url)).to_dict()
+        r = present(pay(attach(LocalSigner(SEED), [evm_payer(asset)], policy=NO_POLICY), s.url)).to_dict()
     finally:
         s.close()
-    assert r["outcome"]["status"] == "settled" and r["amountSettled"] == {"amount": "0.01", "currency": "USDC"}
+    assert r["outcome"]["status"] == "settled" and r["amountSettled"] == {"amount": "0.01", "currency": symbol}

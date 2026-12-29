@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from ...._adapters._conformance import as_carried
+from ...._internal._conformance import as_carried
 from ....spec.outcome import Outcome
 from .._outcome import charges_outcome
 from ._issuer import charge_of

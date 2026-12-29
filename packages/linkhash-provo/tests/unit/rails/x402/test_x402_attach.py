@@ -179,6 +179,29 @@ def test_your_own_hook_s_refusal_is_your_policy_s(seller, first):
     assert seller.paid == 1 and p.receipt.status == "settled"
 
 
+@pytest.mark.parametrize("kind", [x402ClientSync, x402Client])
+def test_a_payment_policy_of_yours_that_leaves_no_offer_is_your_policy_s_refusal(seller, kind):
+    """A payment policy registered on the x402 client filters the seller's offers. Catches its refusal recorded as a
+    fault of the seller's, not as a payment your policy blocked."""
+    c = x402_client(kind)
+    c.register_policy(lambda version, offers: [])
+    http = attach(KEY, c, policy=NO_POLICY)
+
+    async def on_a_loop():
+        with pytest.raises(Exception, match="filtered out by policies"):
+            await http.get(seller.url)
+
+    with payment(agent_name="a", idempotency_key="k", prev_hash=None) as p:
+        if kind is x402Client:
+            asyncio.run(on_a_loop())
+        else:
+            with pytest.raises(Exception, match="filtered out by policies"):
+                http.get(seller.url, timeout=10)
+    r = present(p.receipt).to_dict()
+    assert seller.paid == 0 and r["outcome"]["status"] == "policy_blocked"
+    assert r["outcome"]["error"]["code"] == "policy_denied" and r["verdict"]["kind"] == "deny"
+
+
 def test_a_float_in_the_seller_s_terms_doesn_t_stop_the_payment(seller):
     seller.extra = {"name": "USDC", "version": "2", "feeRate": 0.5}
     session = attach(KEY, x402_client(x402ClientSync), policy=NO_POLICY)

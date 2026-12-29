@@ -6,10 +6,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..._adapters._checkout import _json, unreachable
-from ..._adapters.block._receipts import check_own_receipt, resolving_receipt
+from ..._internal._checkout import _json, unreachable
+from ..._internal.block._receipts import check_own_receipt, resolving_receipt
 from ...spec.receipt import Receipt, allowed_detail, as_dict
-from ._common import RAIL, RAIL_DETAIL_KEYS, log
+from ._common import RAIL, RAIL_DETAIL_KEYS, log, version_header
 from ._outcome import session_outcome
 
 if TYPE_CHECKING:
@@ -41,7 +41,7 @@ def resolve(
     if d is None:
         return None
     try:
-        response = http.get(d["railDetail"]["sessionUrl"])
+        response = http.get(d["railDetail"]["sessionUrl"], headers=version_header(http))
     except unreachable() as e:
         log.warning("acp: couldn't reach the merchant to resolve %s: %s", d.get("receiptId"), e)
         return None
@@ -69,7 +69,7 @@ async def aresolve(
     if d is None:
         return None
     try:
-        response = await http.get(d["railDetail"]["sessionUrl"])
+        response = await http.get(d["railDetail"]["sessionUrl"], headers=version_header(http))
     except unreachable() as e:
         log.warning("acp: couldn't reach the merchant to resolve %s: %s", d.get("receiptId"), e)
         return None

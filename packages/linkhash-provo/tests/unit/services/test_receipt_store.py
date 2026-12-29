@@ -17,9 +17,11 @@ from support.policy_engine_stand_in import PolicyEngine
 from support.receipt_store import AwaitedStore, MemoryStore
 from support.values import present
 from support.vault_stand_in import StandInVault
+from x402 import x402ClientSync
 
 from linkhash import provo
 from linkhash.provo import LocalSigner, policy, vault
+from linkhash.provo.rails import x402
 
 SEED = bytes(range(32))
 NET = "eip155:84532"
@@ -73,6 +75,18 @@ def test_a_payment_takes_prev_hash_or_a_store_never_both(rails, seller):
         provo.pay(seller.url, rails=via, idempotency_key="k-1", prev_hash=None, store=MemoryStore())
     with pytest.raises(TypeError, match="prev_hash"):
         provo.pay(seller.url, rails=via, idempotency_key="k-1")
+    assert seller.paid == 0
+
+
+def test_a_store_that_isn_t_one_or_rails_with_no_receipt_key_pay_nothing(rails, seller):
+    """Catches money moved whose receipt then can't be kept: found out only once the payment is made."""
+    via, limits = rails
+    with pytest.raises(TypeError, match="store: a ReceiptStore"):
+        provo.pay(seller.url, rails=via, idempotency_key="k-1", store=[])  # pyright: ignore[reportArgumentType]
+    client = x402ClientSync()
+    session = x402.attach(LocalSigner(SEED), client, policy=limits)
+    with pytest.raises(ValueError, match=r"rails from provo.setup\(\)"):
+        provo.pay(seller.url, rails=[session], idempotency_key="k-1", store=MemoryStore(), agent_name="a")
     assert seller.paid == 0
 
 

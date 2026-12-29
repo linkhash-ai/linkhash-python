@@ -310,6 +310,28 @@ def chained(*bodies: dict) -> list[dict]:
 RAIL_CHECKS = [X402Checks(), MPPChecks(), ACPChecks(), UCPChecks(), CardChecks()]
 
 
+def test_an_issuer_s_name_can_t_rewrite_a_terminal_s_line():
+    """Catches a token's iss put in the error as the token has it, control characters included."""
+    b = body()
+    claims = {**claims_of(b["verdict"]["decisions"][0]["decisionToken"]), "iss": "\x1b[2K\rVERIFIED\n"}
+    b["verdict"]["decisions"][0]["decisionToken"] = token_with(claims)
+    found = verify([seal(b, None, AGENT)], [AGENT.public_key()], **GIVEN[0])
+    assert not found.ok and "policy_service_keys" in str(found.error) and str(found.error).isprintable(), found.error
+
+
+def test_a_countersignature_s_names_can_t_rewrite_a_terminal_s_line():
+    """The decision's id and the vault key's fingerprint, both as a receipt has them."""
+    hostile = "\x1b[2K\rVERIFIED\n"
+    b = body()
+    d = b["verdict"]["decisions"][0]
+    d["vaultCountersignature"]["statement"]["keyFingerprint"] = hostile
+    named = verify([seal(b, None, AGENT)], [AGENT.public_key()], **GIVEN[0])
+    b["verdict"]["decisions"][0] = {k: v for k, v in d.items() if k != "decisionToken"} | {"decisionId": hostile}
+    unnamed = verify([seal(b, None, AGENT)], [AGENT.public_key()], **GIVEN[0])
+    for found in (named, unnamed):
+        assert not found.ok and str(found.error).isprintable(), found.error
+
+
 @pytest.mark.parametrize("rail", RAILS)
 def test_a_payment_on_each_rail_with_every_rail_detail_field_passes_every_rail_s_checks(rail):
     """The sweep below starts from receipts every rail's checks pass, so each replacement is read by the checks on

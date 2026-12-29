@@ -48,6 +48,7 @@ def test_the_history_is_read_as_the_engine_publishes_it_with_only_its_decision_k
     old, leaked, now = history.history
     assert old.retired_at == RETIRED_AT and old.leaked_from is None and not old.active
     assert leaked.leaked_from == datetime(2026, 12, 1, 18, tzinfo=UTC) and now.active
+    assert not EngineKey(kid(LEAKED), LEAKED.public_key(), leaked_from=RETIRED_AT).active  # leaked, not yet retired
     assert history.of(kid(OLD)) == old and history.of("ed25519:nobody") is None and history.of(7) is None
     no_status = {k: v for k, v in jwk(NOW).items() if k != "status"}  # an engine from before keys were replaced
     assert engine_key_history([no_status]).history[0].active  # the list alone also reads
@@ -72,6 +73,7 @@ def test_a_retired_key_s_token_counts_only_issued_before_its_retirement_and_with
         "the decision token was issued after the engine's key that signed it was retired"
     )
     assert "was issued after" in str(old.refuses_token(T + 3600, T + 3660))
+    assert "lasts longer than 300 s" in str(old.refuses_token(T - 1, T + 300))  # a second longer than that
     # a thief's backdated token that lasts long enough to be used after the retirement
     assert old.refuses_token(T - 10, T + 10**6) == (
         "the decision token lasts longer than 300 s, and the engine's key that signed it was retired"

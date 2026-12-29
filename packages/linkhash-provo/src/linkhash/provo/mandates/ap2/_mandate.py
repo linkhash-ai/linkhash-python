@@ -10,8 +10,8 @@ from typing import TYPE_CHECKING, cast
 
 from linkhash.core.times import parse_rfc3339
 
-from ..._adapters.block._mandate import _mandates, with_mandate
-from ..._adapters.block._state import close_block, open_block
+from ..._internal.block._mandate import _mandates, with_mandate
+from ..._internal.block._state import close_block, open_block
 from ._money import budget_minor, check_budget_currency, check_fiat, execution_date, money_of, own_currency, to_minor
 from ._refs import PREFIX, ours
 from ._sdk import hops, require_sdk, verified
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from ap2.sdk.generated.open_payment_mandate import Budget, OpenPaymentMandate
     from jwcrypto.jwk import JWK
 
-    from ..._adapters.block._block_state import BlockState
+    from ..._internal.block._block_state import BlockState
     from ...spec.receipt import Receipt
 
 
@@ -63,8 +63,10 @@ class Mandate:
             raise ValueError("this AP2 mandate isn't valid yet (iat is in the future)")
         self._bound_to_agent(self.open, "this AP2 mandate")
         self.checkout_token, self.checkout_open = checkout_mandate or None, None
+        self.checkout_hash: str | None = None  # what AP2's PaymentReference names the open checkout mandate by
         if checkout_mandate:  # the user's open checkout mandate: which shops, which items
             from ap2.sdk.generated.open_checkout_mandate import OpenCheckoutMandate
+            from ap2.sdk.sdjwt.common import compute_sd_hash, parse_token
 
             opened = verified(
                 self.client, checkout_mandate, issuer_key, OpenCheckoutMandate, "this AP2 checkout mandate"
@@ -72,7 +74,7 @@ class Mandate:
             if opened.exp is not None and opened.exp <= now:
                 raise ValueError("this AP2 checkout mandate has expired")
             self._bound_to_agent(opened, "this AP2 checkout mandate")
-            self.checkout_open = opened
+            self.checkout_open, self.checkout_hash = opened, compute_sd_hash(parse_token(checkout_mandate))
         self.id = compute_sha256_b64url(token.split("~")[0])  # the open mandate's issuer-signed JWT
         self.currency = own_currency(self.open)
         check_fiat(self.open)
@@ -127,7 +129,7 @@ class Mandate:
         from ap2.sdk.generated.checkout_mandate import CheckoutMandate
         from ap2.sdk.utils import compute_sha256_b64url
 
-        from ..._adapters.block._errors import MandateViolation
+        from ..._internal.block._errors import MandateViolation
 
         if self.checkout_token is None or self.checkout_open is None:
             raise MandateViolation("ap2: no open checkout mandate: pass checkout_mandate= to mandate()")
@@ -350,7 +352,9 @@ def mandate_authorizes(
             last_used_date=mandate._last,
         )
         problems = PaymentMandateChain.parse(payloads).verify(
-            expected_transaction_id=transaction, mandate_context=context
+            expected_transaction_id=transaction,
+            expected_open_checkout_hash=mandate.checkout_hash,
+            mandate_context=context,
         )
         if problems:
             return "ap2: " + "; ".join(problems), ref, chain

@@ -5,9 +5,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from ..._adapters._checkout import _unknown
-from ..._adapters.block._receipts import fiat
-from ...spec.models import Money
+from ..._internal._checkout import _unknown, expiry, in_offer_s_currency
+from ..._internal.block._receipts import fiat
+from ...spec.models import Money, holdable
 from ...spec.outcome import ErrorCode, FinalityClass, Outcome, PendingReason, Stage, Status
 from . import _models as models
 from ._common import MESSAGE_CODES, NOT_PLACED, PENDING_WINDOW, THREE_DS
@@ -27,7 +27,7 @@ def checkout_outcome(
 
     Args:
         c: The checkout as the business returned it (parsed JSON).
-        offer: Not read; kept for the callers' shared signature.
+        offer: The receipt's offer, whose amount is used when the business completes it in another currency.
         detail: The receipt's `railDetail`, which this fills in (status, order, message code).
         finality: How final a completed checkout is.
 
@@ -51,7 +51,12 @@ def checkout_outcome(
     if status == "completed":
         if order is None:
             return _unknown(ErrorCode.RAIL_UNAVAILABLE, "completed, but no order was returned")
-        return Outcome.settled(order.id, Money(**fiat(_total_of(checkout), checkout.currency)), finality_class=finality)
+        total = holdable(fiat(_total_of(checkout), checkout.currency))
+        if total is not None and in_offer_s_currency(total, offer) is None:
+            total = (offer or {}).get("amount")
+        if total is None:
+            return _unknown(ErrorCode.RAIL_UNAVAILABLE, "completed, but its total can't be read", order.id)
+        return Outcome.settled(order.id, Money(**total), finality_class=finality)
     three_ds = next(iter((checkout.actions or {}).get(THREE_DS) or []), None)
     if status in ("complete_in_progress", "requires_escalation") and three_ds is not None:
         return _pending(PendingReason.PAYER_ACTION, "3ds", (three_ds.config or {}).get("url"), checkout)
@@ -126,14 +131,14 @@ def _pending(reason: PendingReason, action: str | None, url: str | None, checkou
 def _offer(body: dict, detail: dict) -> dict | None:
     """Return what a checkout offers (its total, in its currency); None when the body isn't a checkout."""
     checkout, _ = models.checkout(body)
-    if checkout is None:
+    if checkout is None or not checkout.currency or _total_of(checkout) < 0:
         return None
     total = _total_of(checkout)
     detail.update(currency=checkout.currency, totalMinor=total)
     return {
         "amount": fiat(total, checkout.currency),
         "offerRef": checkout.id,
-        "expires": body.get("expires_at"),  # as the business wrote it
+        "expires": expiry(body),  # as the business wrote it
         "network": None,  # a checkout settles on no network of its own (the receipt format says null)
         "payTo": None,
     }

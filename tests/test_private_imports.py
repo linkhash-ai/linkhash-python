@@ -50,9 +50,9 @@ def test_no_distribution_imports_another_s_private_modules() -> None:
 
 
 def test_the_check_sees_a_private_import_and_lets_a_public_one_through() -> None:
-    assert _foreign_private("linkhash.provo._adapters", ["PINS"], "provo_sdk_check")
+    assert _foreign_private("linkhash.provo._internal", ["PINS"], "provo_sdk_check")
     assert _foreign_private("linkhash.provo", ["_install"], "provo_sdk_check")
     assert _foreign_private("linkhash.core.vault._vault_keys", [], "linkhash.provo")
     assert not _foreign_private("linkhash.provo.sdk_tables", ["tested_version"], "provo_sdk_check")
-    assert not _foreign_private("linkhash.provo._adapters", ["PINS"], "linkhash.provo")  # its own
+    assert not _foreign_private("linkhash.provo._internal", ["PINS"], "linkhash.provo")  # its own
     assert not _foreign_private("json", ["_default_decoder"], "linkhash.provo")  # not a distribution of ours

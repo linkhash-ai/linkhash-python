@@ -143,6 +143,9 @@ def verify(
 
     Returns:
         A `Report`.
+
+    Raises:
+        ImportError: A check needs a package that isn't installed, so it couldn't run: nothing is said of the records.
     """
     anchors = {continue_from} if isinstance(continue_from, str) else set(continue_from or ())
     anchors = anchors or {GENESIS}
@@ -256,9 +259,11 @@ def _read_records(
 def _asked[T](where: str | None, check: Callable[..., T], *args: object) -> T:
     """Run one of a record type's checks on hostile input. A check returns a problem rather than raise; if one raises
     anyway, what it raised is the problem of the record at `where` (None: of the chain), since verify() never raises
-    on hostile input."""
+    on hostile input. A package the check needs and doesn't have is no record's problem: that ImportError is raised."""
     try:
         return check(*args)
+    except ImportError:
+        raise
     except Exception as e:
         what = "this record" if where is not None else "this chain"
         raise _Broken(f"a check couldn't read {what} ({type(e).__name__}: {_short(e, quoted=False)})", where) from None

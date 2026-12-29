@@ -56,6 +56,8 @@ def test_a_publication_withheld_is_caught_by_the_address_s_count():
     assert found.count == 2 and found.broken_at is None
     window = read(publications[1:], sent=5)
     assert window.error == "the address has written 5 publications, 2 were given (numbers 2 to 3)"
+    fewer = read(publications, sent=2)  # a node that hasn't caught up, or a count that isn't the publisher's
+    assert not fewer.ok and fewer.error == "the address has written 2 publications, 3 were given"
     hole = read([publications[0], publications[2]])
     assert not hole.ok and hole.error == "publication 2 is missing" and hole.broken_at == "publication 3"
     nothing = read([], sent=1)  # no record names the medium, so no reader can say none was written: not a pass
@@ -67,7 +69,7 @@ def test_a_transaction_that_isn_t_the_publication_is_caught():
     address's run, one not in a block yet, and one the medium doesn't have."""
     publications = three()
     for fields, said in (
-        ({"from": "0x" + "ee" * 20}, "its transaction was sent from 0xeeee"),
+        ({"from": "0x" + "ee" * 20}, "its transaction was sent from '0xeeee"),
         ({"input": "0x" + "00" * 68}, "its transaction doesn't carry its top hash and the one before it"),
         ({"input": "0x"}, "its transaction doesn't carry its top hash and the one before it"),
         ({"nonce": "0x7"}, "its transaction is number 7 from the address, the record says 1"),
@@ -107,7 +109,7 @@ def test_another_chain_than_the_records_name_is_refused():
     mixed = read([publications[0], {**publications[1], "medium": "eip155:1"}, publications[2]])
     assert not mixed.ok and mixed.broken_at == "publication 2" and "another medium" in str(mixed.error)
     named = read([{**p, "medium": "eip155:base"} for p in publications])
-    assert not named.ok and named.error == "eip155:base isn't an EVM chain (eip155:<chain id>)"
+    assert not named.ok and named.error == "'eip155:base' isn't an EVM chain (eip155:<chain id>)"
 
 
 def test_a_medium_of_a_kind_this_verifier_doesn_t_read_is_said_so():
@@ -118,7 +120,7 @@ def test_a_medium_of_a_kind_this_verifier_doesn_t_read_is_said_so():
     for medium in ("solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "tvm:-3", "bip122:000000000019d6689c085ae165831e93"):
         found = check_written([{**p, "medium": medium} for p in publications], PUBLISHER, node.url)
         assert not found.ok and found.count == 0 and found.broken_at is None
-        assert found.error == f"publications on {medium} can't be read here: this verifier reads eip155 networks"
+        assert found.error == f"publications on {medium!r} can't be read here: this verifier reads eip155 networks"
     for medium in ("base", "eip155:", ":84532", None, 84532):
         found = check_written([{**p, "medium": medium} for p in publications], PUBLISHER, node.url)
         assert not found.ok and "its medium isn't a network's name" in str(found.error), medium

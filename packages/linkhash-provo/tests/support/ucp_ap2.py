@@ -154,8 +154,8 @@ def shop_jwk(key=SHOP_KEY) -> dict:
     return {"kty": "EC", "crv": "P-256", "kid": "shop-2026", "x": b64(n.x), "y": b64(n.y)}
 
 
-def checkout_mandate(*merchant_ids, bank=BANK) -> str:
-    """The bank's open checkout mandate for the agent: which shops."""
+def checkout_mandate(*merchant_ids, bank=BANK, holder=AGENT) -> str:
+    """The bank's open checkout mandate for the agent (or another holder's key): which shops."""
     from ap2.sdk.generated.open_checkout_mandate import AllowedMerchants, OpenCheckoutMandate
     from ap2.sdk.generated.types.merchant import Merchant
     from ap2.sdk.mandate import MandateClient
@@ -163,7 +163,7 @@ def checkout_mandate(*merchant_ids, bank=BANK) -> str:
     now = int(time.time())
     m = OpenCheckoutMandate(
         constraints=[AllowedMerchants(allowed=[Merchant(id=i, name=i) for i in merchant_ids])],
-        cnf={"jwk": json.loads(AGENT.export_public())},
+        cnf={"jwk": json.loads(holder.export_public())},
         iat=now,
         exp=now + 3600,
     )

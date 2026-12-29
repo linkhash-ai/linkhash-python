@@ -10,7 +10,8 @@ httpx = pytest.importorskip("httpx", reason="install with: uv run --group rails 
 
 from support.acp_merchant import BASE as ACP  # noqa: E402
 from support.acp_merchant import Merchant  # noqa: E402
-from support.sdks import CHECKOUT_RAILS, needs  # noqa: E402, F401
+from support.checkout_shop import COMPLETE, Shop  # noqa: E402
+from support.sdks import CHECKOUT_RAILS, needs  # noqa: E402
 from support.ucp_business import BASE as UCP  # noqa: E402
 from support.ucp_business import Business, instrument  # noqa: E402
 from support.values import present  # noqa: E402
@@ -167,3 +168,17 @@ def test_a_card_over_the_card_rail_s_cap_is_refused_before_it_s_used():
     assert q.receipt.status == "policy_blocked" and issuing.creates == 0  # no card issued
     with provo.payment(agent_name="a", idempotency_key="c3", prev_hash=None):
         assert cards.paying_with(under, merchant="Example Air") == {"amount": "50", "currency": "USD"}
+
+
+@pytest.mark.parametrize("seen", [True, False], ids=["unreadable", "never-seen"])
+@pytest.mark.parametrize("rail", CHECKOUT_RAILS)
+def test_a_checkout_whose_total_is_unknown_isn_t_completed_under_a_cap(rail, seen):
+    """A total that can't be read, or a checkout not looked at in the block: the cap can't be held, so nothing is
+    completed. Catches an unknown total taken as within the cap. No policy, which would refuse it on its own."""
+    s = Shop(rail, {"c": {"total": "lots", "merchant": "m"}})
+    http = s.client({"acp": acp, "ucp": ucp}[rail].attach, SIGNER, max_amount_per_payment={"USD": "1"})
+    with pytest.raises(PolicyBlocked, match="unknown"), provo.payment(**block("k")) as p:
+        if seen:
+            http.get(f"/{s.path}/c")
+        http.post(f"/{s.path}/c/complete", json=COMPLETE[rail])
+    assert present(p.receipt).status == "policy_blocked" and s.completes == []

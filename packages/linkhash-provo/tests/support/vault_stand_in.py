@@ -6,15 +6,20 @@ wallet key. What vault(url=…) talks to in tests.
     ...
     vault.close()
 
-It authorizes an EIP-3009 transfer, signed with the wallet's key; and checks (/v1/check) an EIP-3009 transfer signed
-by its own wallet or by one of own (the addresses of instruments whose agents keep their keys), and refuses any other.
+It authorizes an EIP-3009 transfer, a payment by Permit2, an EIP-2612 permit, or a batch-settlement channel's deposit
+and vouchers, signed with the wallet's key;
+and checks (/v1/check) one signed by its own wallet or by one of own (the addresses of instruments whose agents keep
+their keys), and refuses any other.
 The rest (its identity, the policy's proof, countersigning, reads, its switches and what it saw) is the core stand-in's.
 """
+
+from typing import Any
 
 from eth_account import Account
 from eth_account.messages import encode_typed_data
 from eth_utils.crypto import keccak
-from service_stand_ins.vault import VaultStandIn
+
+from support.payments_vault import PaymentsVault
 
 WALLET_KEY = "0x" + "5d" * 32
 TYPES = {
@@ -29,7 +34,7 @@ TYPES = {
 }
 
 
-class StandInVault(VaultStandIn):
+class StandInVault(PaymentsVault):
     def __init__(self, vault_id: str = "vault-1", prefix: str = ""):
         self.wallet = Account.from_key(WALLET_KEY)
         self.own: set[str] = set()  # addresses of instruments whose agents keep their keys
@@ -55,6 +60,23 @@ class StandInVault(VaultStandIn):
 
 
 def _signable(typed: dict):
+    if typed.get("primaryType") in ("Permit", "PermitWitnessTransferFrom"):  # what only the x402 SDK has signed
+        from x402.mechanisms.evm.constants import EIP2612_PERMIT_TYPES, PERMIT2_WITNESS_TYPES
+
+        types = EIP2612_PERMIT_TYPES if typed["primaryType"] == "Permit" else PERMIT2_WITNESS_TYPES
+        return encode_typed_data(
+            domain_data={k: v for k, v in typed["domain"].items() if v is not None},
+            message_types=types,
+            message_data=_whole(typed["message"]),
+        )
+    if typed.get("primaryType") in ("ReceiveWithAuthorization", "Voucher"):  # a channel's, as the SDK has them signed
+        from x402.mechanisms.evm.batch_settlement.constants import RECEIVE_AUTHORIZATION_TYPES, VOUCHER_TYPES
+
+        types = VOUCHER_TYPES if typed["primaryType"] == "Voucher" else RECEIVE_AUTHORIZATION_TYPES
+        message = {
+            k: bytes.fromhex(v[2:]) if k in ("nonce", "channelId") else _whole(v) for k, v in typed["message"].items()
+        }
+        return encode_typed_data(domain_data=typed["domain"], message_types=types, message_data=message)
     m = typed["message"]
     message = {
         **m,
@@ -64,6 +86,13 @@ def _signable(typed: dict):
         "nonce": bytes.fromhex(m["nonce"].removeprefix("0x")),
     }
     return encode_typed_data(domain_data=typed["domain"], message_types=TYPES, message_data=message)
+
+
+def _whole(value: Any) -> Any:
+    """A message's numbers, sent as text, as numbers."""
+    if isinstance(value, dict):
+        return {k: _whole(v) for k, v in value.items()}
+    return int(value) if isinstance(value, str) and value.isdigit() else value
 
 
 def _digest(signable) -> str:

@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from ...._adapters._caps import caps
+from ...._internal._caps import caps
 from .._cards import Cards
 from .._money_back import money_back_with
 from .._resolve import resolve_with
@@ -18,9 +18,9 @@ if TYPE_CHECKING:
     from linkhash.core.signing import RecordSigner
     from lithic import Lithic
 
-    from ...._adapters._caps import Cap
-    from ...._adapters._money_back import MoneyBack
-    from ...._adapters._policy import Policies
+    from ...._internal._caps import Cap
+    from ...._internal._money_back import MoneyBack
+    from ...._internal._policy import Policies
     from ....spec.receipt import Receipt
 
 
@@ -84,7 +84,8 @@ def resolve(
         expired), else None.
 
     Raises:
-        ValueError: The receipt was edited, wasn't signed by `signer`, or records no card.
+        ValueError: The receipt was edited, wasn't signed by `signer`, records no card, or names only some of its
+            charges (linkhash-provo 0.1.0 cut a long list).
     """
     return resolve_with(LithicIssuer(lithic_client), receipt, prev_hash=prev_hash, signer=signer)
 
@@ -106,6 +107,7 @@ def money_back(
         One `provo.MoneyBack` per refund and dispute.
 
     Raises:
-        ValueError: The receipt isn't a settled card payment.
+        ValueError: The receipt isn't a settled card payment, records no card, or names only some of its charges
+            (linkhash-provo 0.1.0 cut a long list).
     """
     return money_back_with(LithicIssuer(lithic_client), receipt, receipts)

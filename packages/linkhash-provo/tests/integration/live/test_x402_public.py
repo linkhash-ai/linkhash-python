@@ -1,5 +1,6 @@
 """Live: real test-USDC payments through the official x402 SDK and the public
-x402.org facilitator, on Base Sepolia (EIP-3009 and Permit2) and Solana devnet,
+x402.org facilitator (or, on Base Sepolia, your own: PROVO_BASE_FACILITATOR), on
+Base Sepolia (EIP-3009 and Permit2) and Solana devnet,
 each paid once through requests (x402ClientSync) and once through httpx (the
 async x402Client), plus one EVM reply lost on purpose and resolved from the
 chain. Every receipt is linked to the one before, across networks and
@@ -195,7 +196,9 @@ def test_live_lost_upto_reply_reads_what_moved(seller, supported, capsys):
     """upto: the payer signs at most PRICE and the seller charges 40% of it; with the reply lost, only the
     chain's Transfer event says how much moved."""
     net = NETWORKS["base-sepolia"]
-    kind = next(k for k in supported.kinds if k.scheme == "upto" and str(k.network) == net["caip2"])
+    kind = next((k for k in supported.kinds if k.scheme == "upto" and str(k.network) == net["caip2"]), None)
+    if kind is None:
+        pytest.skip("this facilitator settles no upto on Base Sepolia: test_x402_mezo.py pays one")
     charged = int(PRICE) * 4 // 10
     seller.charge(net, 2, None, upto_facilitator=kind.extra["facilitatorAddress"], charged=charged)
     seller.drop_reply = True
@@ -216,8 +219,11 @@ def test_live_lost_upto_reply_reads_what_moved(seller, supported, capsys):
         print(f"\n  lost upto reply: settled {d['amountSettled']['amount']} of {d['intent']['maxMoney']['amount']}")
 
 
-def test_live_the_whole_chain_verifies():
-    assert len(CHAIN) == 12, "run the whole file"
+def test_live_the_whole_chain_verifies(supported):
+    upto = any(k.scheme == "upto" for k in supported.kinds)  # its lost reply, and what resolves it
+    assert len(CHAIN) == (12 if upto else 10), "run the whole file"
     report = verify(CHAIN, [KEY.public_key()], checks=[X402Checks()])
-    assert report.ok and report.chains == 1 and report.count == 12, report
-    assert report.statuses == {"settled": 9, "settlement_unknown": 3}
+    assert report.ok and report.chains == 1 and report.count == len(CHAIN), report
+    assert report.statuses == (
+        {"settled": 9, "settlement_unknown": 3} if upto else {"settled": 8, "settlement_unknown": 2}
+    )

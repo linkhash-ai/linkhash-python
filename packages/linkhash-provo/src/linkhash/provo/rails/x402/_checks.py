@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from ..._adapters._install import pip
-from ..._adapters.block._checks import RailChecks
+from ..._internal._install import pip
+from ..._internal.block._checks import RailChecks
 from ...spec.channels import check_chains
 from . import _batch
 
@@ -16,8 +16,9 @@ class X402Checks(RailChecks):
     must be signed by its channel's payer authorizer for its running total.
 
     Across every chain at once, for each batch-settlement channel: what was claimed and came back is at most what was
-    escrowed, the requests' running totals and the claims only rise, and each deposit and on-chain movement is recorded
-    once. Many instances of an agent can share one key, each with its own chain, so this spans chains.
+    escrowed, the claims' running totals only rise, each request's is above the last one shown accepted, and each
+    deposit and on-chain movement is recorded once. Many instances of an agent can share one key, each with its own
+    chain, so this spans chains.
     """
 
     rail = "x402"

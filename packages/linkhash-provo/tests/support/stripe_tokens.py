@@ -24,7 +24,7 @@ PATH = "/v1/shared_payment/issued_tokens"  # Stripe's issued-tokens API
 
 
 class StripeTokens(Served):
-    """issued: each request, as {fields, version (Stripe-Version), auth (its scheme only), idempotency (its
+    """issued: each request, as {fields, version (Stripe-Version), auth (its Authorization), idempotency (its
     Idempotency-Key)}. minted: the tokens it issued (a replayed answer isn't a new one)."""
 
     def __init__(self):
@@ -40,7 +40,7 @@ class StripeTokens(Served):
             def do_POST(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
                 fields = {k: v[0] for k, v in urllib.parse.parse_qs(body).items()}
-                auth = (self.headers.get("Authorization") or "").split(" ")[0]
+                auth = self.headers.get("Authorization") or ""
                 key = self.headers.get("Idempotency-Key")
                 s.issued.append(
                     {"fields": fields, "version": self.headers.get("Stripe-Version"), "auth": auth, "idempotency": key}

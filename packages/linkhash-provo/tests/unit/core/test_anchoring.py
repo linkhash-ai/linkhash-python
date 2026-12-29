@@ -69,6 +69,9 @@ def test_an_anchor_is_its_chain_s_own():
     theirs = any_anchor(receipts, OTHER)  # the core signs with whatever key it is given
     found = verify(receipts, [KEY.public_key(), OTHER.public_key()], anchors=[theirs])
     assert not found.ok and found.error == "anchor: it is signed with another key than its window's last receipt"
+    both = [*receipts, *chain(2, OTHER, "rcpt_other_")]  # the other agent's own receipts beside them change nothing
+    found = verify(both, [KEY.public_key(), OTHER.public_key()], anchors=[theirs])
+    assert not found.ok and found.error == "anchor: it is signed with another key than its window's last receipt"
 
 
 def test_anchors_cover_chains_so_they_aren_t_checked_on_receipts_alone():

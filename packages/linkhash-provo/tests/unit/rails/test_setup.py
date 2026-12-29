@@ -712,6 +712,10 @@ def test_a_field_s_error_says_what_it_got():
             {"agent": {"name": "a"}, "x402": {"max_amount_per_payment": 1, "networks": []}},
             "max_amount_per_payment: got 1",
         ),
+        (
+            {"agent": {"name": "a"}, "x402": {"max_amount_per_payment": "", "networks": []}},
+            "x402.max_amount_per_payment: got ''",
+        ),
     ):
         with pytest.raises(ValueError, match=said):
             provo.setup(cfg, policy=NO_POLICY, signer=provo.LocalSigner(bytes(32)))
@@ -723,3 +727,38 @@ def test_a_field_s_error_says_what_it_got():
             signer=provo.LocalSigner(bytes(32)),
         )
     assert secret not in str(e.value)
+
+
+@pytest.mark.parametrize(("cap", "paid"), [("$0.005", 0), ("$0.01", 1)])
+def test_x402_s_cap_from_the_config_holds_each_payment(seller, tmp_path, monkeypatch, cap, paid):
+    """x402.max_amount_per_payment: 0.01 USDC is refused over the cap, before anything is signed, and paid at it.
+    Catches the config's cap read, and never given to the client that pays."""
+    keys(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    cfg = config()
+    cfg["x402"]["max_amount_per_payment"] = cap
+    rails = provo.setup(cfg, policy=NO_POLICY)
+    if paid:
+        p = provo.pay(seller.url, rails=rails, idempotency_key="k", prev_hash=None)
+        assert present(p.receipt).status == "settled"
+    else:
+        with pytest.raises(PolicyBlocked) as refused:
+            provo.pay(seller.url, rails=rails, idempotency_key="k", prev_hash=None)
+        assert present(present(refused.value.payment).receipt).status == "policy_blocked"
+    assert seller.paid == paid
+
+
+def test_a_seller_that_speaks_x402_version_1_is_paid_from_the_config(seller, tmp_path, monkeypatch):
+    """A version-1 seller names its network as version 1 does (base-sepolia) and takes X-PAYMENT: the config's network
+    pays it too, through pay() and through rails.x402. Catches clients made with the version-2 schemes alone."""
+    keys(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    seller.version = 1
+    rails = provo.setup(config(), policy=NO_POLICY)
+    p = provo.pay(seller.url, rails=rails, idempotency_key="v1", prev_hash=None)
+    with provo.payment(agent_name="a", idempotency_key="v1-block", prev_hash=None) as block:
+        assert present(rails.x402).get(seller.url).status_code == 200
+    for r in (present(p.receipt).to_dict(), present(block.receipt).to_dict()):
+        assert r["outcome"]["status"] == "settled" and r["amountSettled"] == {"amount": "0.01", "currency": "USDC"}
+        assert r["offer"]["network"] == "base-sepolia"
+    assert seller.paid == 2 and "X-PAYMENT" in seller.headers_seen[-1]

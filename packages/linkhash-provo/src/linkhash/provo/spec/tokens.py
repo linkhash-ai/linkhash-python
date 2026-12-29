@@ -1,4 +1,4 @@
-"""Decision tokens: the signed, short-lived record of one allow.
+"""Decision tokens: the signed, short-lived record of one decision.
 
 A token is a compact JWS signed with Ed25519, its header and claims in canonical JSON (RFC 8785). Its `intentHash`
 binds it to one payment: the SHA-256 of the canonical `{"intent", "offer"}` as the receipt carries them, without the
@@ -179,11 +179,11 @@ def _issuer_key(iss: Any, *, keys: Mapping, receipt: dict, decision: dict, issue
         key = (issuers or {}).get(iss)
         if key is None:
             return None, (
-                f"no policy service key given (policy_service_keys) for the decision token's issuer {str(iss)[:80]}: "
+                f"no policy service key given (policy_service_keys) for the decision token's issuer {iss[:80]!r}: "
                 f"a {decision.get('policyMode')} decision is a policy service's"
             )
     if key is None:
-        return None, f"no public key given for the decision token's issuer {str(iss)[:80]}"
+        return None, f"no public key given for the decision token's issuer {iss[:80]!r}"
     return key, ""
 
 

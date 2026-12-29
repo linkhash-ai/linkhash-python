@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import cast
 
 __all__ = [
@@ -127,6 +127,9 @@ def sha256_hex_prefixed(data: bytes) -> str:
 def _any_json(obj: object) -> bytes:
     """canonicalize(obj, allow_floats=True): RFC 8785 for any JSON value, numbers included."""
     if isinstance(obj, dict):
+        for key in obj:
+            if not isinstance(key, str):
+                raise TypeError(f"non-string key: {key!r}")
         items = sorted(obj.items(), key=lambda kv: kv[0].encode("utf-16-be"))
         return b"{" + b",".join(_any_json(k) + b":" + _any_json(v) for k, v in items) + b"}"
     if isinstance(obj, (list, tuple)):
@@ -150,7 +153,8 @@ def _es_number(f: float) -> str:
     """A float as ECMAScript's Number.prototype.toString writes it (RFC 8785 §3.2.2.3)."""
     if f == 0:
         return "0"
-    _, digits, exp = Decimal(repr(abs(f))).normalize().as_tuple()
+    with localcontext(prec=17):  # a double's digits, whatever precision the host set
+        _, digits, exp = Decimal(repr(abs(f))).normalize().as_tuple()
     if not isinstance(exp, int):  # NaN ("n") and Infinity ("F")
         raise ValueError("NaN and Infinity aren't JSON")
     ds = "".join(map(str, digits))

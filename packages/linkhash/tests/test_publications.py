@@ -2,6 +2,8 @@
 written to the medium for one. The publications are made by the tests' own tree (support.publication_tree): making
 them is a publishing service's, not the library's."""
 
+import hashlib
+
 import pytest
 from support.publication_tree import publish
 
@@ -76,3 +78,44 @@ def test_what_is_written_names_the_top_hash_and_the_one_before():
     )
     with pytest.raises(ValueError):
         payload("not a hash")
+    with pytest.raises(ValueError, match="and the one before it"):
+        payload(first.top, "not a hash")
+
+
+def test_a_publication_already_made_still_checks_and_is_written_the_same():
+    """One publication of two chains, computed here with plain SHA-256 as the specification says (Linked records §4.3,
+    RFC 9162's tree), using none of the library. Catches an entry, a proof's schema or the bytes written drifting from
+    what is already on a public chain, which nothing can write again."""
+
+    def sha(data: bytes) -> bytes:
+        return hashlib.sha256(data).digest()
+
+    ours, theirs = "sha256:" + "11" * 32, "sha256:" + "22" * 32
+    entries = [
+        sha(b"linkhash-publication-entry/1\n" + hashed.encode() + b"\n" + blind)
+        for hashed, blind in ((ours, b"\xaa" * 32), (theirs, b"\xbb" * 32))
+    ]
+    leaves = [sha(b"\x00" + entry) for entry in entries]
+    tenant = sha(b"\x01" + leaves[0] + leaves[1])
+    top = sha(b"\x00" + tenant)  # one tenant: the tree over all of them has one leaf
+    proof = {
+        "schemaVersion": "linkhash-publication-proof/1.0",
+        "anchorId": "anch_1",
+        "anchorHash": ours,
+        "blind": "aa" * 32,
+        "inTenant": {"index": 0, "size": 2, "path": [leaves[1].hex()]},
+        "inAll": {"index": 0, "size": 1, "path": []},
+        "top": "sha256:" + top.hex(),
+    }
+    assert proof_problem({"anchorId": "anch_1", "anchorHash": ours}, proof) is None
+    before = "sha256:" + "33" * 32
+    assert payload(proof["top"], before) == b"LHP1" + top + b"\x33" * 32
+    assert payload(proof["top"]) == b"LHP1" + top + bytes(32)
+
+
+@pytest.mark.parametrize("length", [0, 31, 33])
+def test_a_blind_of_another_length_than_32_bytes_is_refused(length):
+    """Catches a proof whose entry is right but whose blind is shorter than the format's, down to none at all: a
+    chain's neighbors could then guess its entry."""
+    made = publish(TENANTS, blind=lambda n: bytes(length))
+    assert proof_problem(anchor(1), made.proofs["acme", "research"]) == "malformed publication proof"

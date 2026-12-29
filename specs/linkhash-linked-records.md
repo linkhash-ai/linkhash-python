@@ -3,7 +3,8 @@
 **Status**: 1.0. Implemented in `packages/linkhash` (import `linkhash.core`).
 
 A **linked record** is a signed JSON object that names the record before it. A reader holding only public keys
-can tell that no record was edited, removed, reordered or added by anyone but the key's holder.
+can tell that no record was edited, reordered or added by anyone but the key's holder, and that none before the
+newest was removed. Records removed from a chain's end show only with anchors (§4.1).
 
 This document states, for a record of any type, the linking that the Provo receipt format
 ([PRF](provo-receipt-format.md) §2) defines for payment receipts. Nothing in it changes a payment receipt: a
@@ -19,7 +20,7 @@ Every linked record, whatever its type, has:
 | `schemaVersion` | The record's type and version (`prf/1.0`, `linkhash-statement/1.0`). It says how to read every other field |
 | `receiptId` | The record's own id: `rcpt_` and a UUIDv7 in hex. A verifier reads any id of 1 to 128 printable ASCII characters with no spaces (`!` to `~`), and refuses any other, so an id can be printed as it is; and no two records it is given may share one |
 | `prevReceiptHash` | The `receiptHash` of the record before it in its chain, or `"genesis"` for the first |
-| `receiptHash` | `sha256:` and the lowercase hex SHA-256 of the record's canonical form (§2), without `receiptHash` and `signature` |
+| `receiptHash` | `sha256:` and the lowercase hex SHA-256 of the record's canonical form (§2), without `receiptHash`, `signature` and `countersignatures` |
 | `signature` | `ed25519:` and the lowercase hex Ed25519 signature over the UTF-8 text of `receiptHash` (71 bytes) |
 
 A record also names the key that sealed it, as a fingerprint: `ed25519:` and the lowercase hex SHA-256 of the
@@ -34,7 +35,7 @@ type, so there is one format and one way to follow it.
 
 ## 2. Sealing
 
-1. Take the record without `prevReceiptHash`, `receiptHash` and `signature`.
+1. Take the record without `prevReceiptHash`, `receiptHash`, `signature` and `countersignatures`.
 2. Set `prevReceiptHash`.
 3. Canonicalize with RFC 8785 (JCS). A record is I-JSON (RFC 7493): no floats, integers within ±(2^53 − 1), no
    surrogates or noncharacters in strings. Amounts and other decimals are strings.
@@ -81,10 +82,11 @@ refused unless `"genesis"` is given too.
 
 **One chain for each identity.** Any number of chains may share an identity, so a chain that isn't given can't be
 missed. A verifier may be asked for one chain per identity (`one_chain_per_key=True`): a second chain sealed by any
-of the same identity's keys then fails, and a pass means one whole history for each identity.
+of the same identity's keys then fails, and a pass means one history for each identity, whole but for records
+removed from its end (§4.1).
 
 **Records on their own.** A verifier may be asked to check each record alone (`links=False`): steps 1 to 4, and
-the types' chain checks on each record as a chain of one. Steps 5 and 6 aren't done, so it says nothing of what is
+the types' chain checks on each record as a chain of one. Steps 5 to 7 aren't done, so it says nothing of what is
 missing between or after the records given: for a record shown apart from its chain.
 
 A verifier reports the first problem and where it is (a `receiptId`, or the record's position in the input). It
@@ -114,7 +116,8 @@ verifies. An **anchor** closes a window of a chain, the records since the anchor
 
 A verifier given records (already verified as above) and anchors checks that each anchor is unedited and signed by
 a key it was given; that no two anchors name the same one before them, and every one named is there; that a chain's
-first anchor starts at the chain's first record and each next one right after the last; and that each window's
+first anchor starts at the chain's first record and each next one right after the last; that no record is under two
+anchors; and that each window's
 records are all there, in chain order, ending at `toReceipt`, with the anchor's root. It reports how many records
 the anchors cover and how many they don't: records after a chain's newest anchor aren't covered.
 
@@ -235,7 +238,8 @@ rewritten after its anchors were witnessed can't have the rewritten anchors coun
 another at those positions already.
 
 A verifier given the witnesses' keys checks each countersignature is one of theirs, of type `vault.anchored`, over
-this anchor's `anchorHash`, and says of it what the anchor says. Anyone can remove one and nobody can forge one, so it reports how many records
+this anchor's `anchorHash`, and that the `anchorId`, `root` and `prevAnchorRoot` it states are the anchor's. Its
+`count` isn't compared. Anyone can remove one and nobody can forge one, so it reports how many records
 the countersigned anchors cover, to compare with what is expected.
 
 A witness's key can be replaced, and may leak: given its key history (each key with `retiredAt`, `leakedFrom` or
@@ -278,7 +282,7 @@ A statement record seals one statement, with the signatures on it, into a ledger
 |---|---|
 | `ledger.id` | The ledger this chain is: a non-empty string of the writer's choosing |
 | `ledger.seq` | The statement's number in the ledger, from 1, rising by one |
-| `ledger.keyFingerprint` | The key that seals the ledger's records. One key, one ledger |
+| `ledger.keyFingerprint` | The key that sealed this record. A ledger's key may be replaced (§4.2) |
 | `ledger.signer` | Where that key is held: `local` or `remote` |
 | `statement` | The statement, exactly as it was signed |
 | `statementHash` | The statement's hash |
@@ -305,8 +309,9 @@ over the uncompressed point (65 bytes).
 `statementHash` is the statement's hash; each signature verifies against a public key the verifier was given
 for that fingerprint.
 
-**Checks on a chain**: from one statement record to the next, `ledger.id` and `ledger.keyFingerprint` don't
-change and `ledger.seq` rises by exactly one; a statement record that is a chain's first record has `seq` 1.
+**Checks on a chain**: from one statement record to the next, `ledger.id` doesn't change and `ledger.seq`
+rises by exactly one; a statement record that is a chain's first record has `seq` 1. `ledger.keyFingerprint` changes
+only to a later key of the ledger's (§4.2).
 
 **What it does not say.** Whether the people who signed were the ones the statement needed is the rule of
 whoever defines the statement, and is checked by reading the statements in order. The record proves that these

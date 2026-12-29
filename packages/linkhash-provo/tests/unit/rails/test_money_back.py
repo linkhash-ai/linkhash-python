@@ -114,6 +114,7 @@ def test_a_ucp_orders_adjustments_from_get_order():
 
 
 def test_an_acp_orders_adjustments_from_its_webhook():
+    """Catches store credit, or an amount in another currency, counted as money back, which frees a budget by it."""
     r = {
         "receiptId": "rcpt_acp",
         "outcome": {"status": "settled"},
@@ -126,13 +127,19 @@ def test_an_acp_orders_adjustments_from_its_webhook():
         "adjustments": [
             {"id": "a1", "type": "refund", "status": "completed", "amount": 4500, "currency": "usd"},
             {"id": "a2", "type": "dispute", "status": "pending", "amount": 7500, "currency": "usd"},
+            {"id": "a3", "type": "credit", "status": "completed", "amount": 500, "currency": "usd"},
+            {"id": "a4", "type": "refund", "status": "completed", "amount": 1000, "currency": "eur"},
         ],
     }
     report = check_refunds([r], acp_orders={"ord_9": order})
     assert [(m.kind, present(m.amount)["amount"], m.final, m.via) for m in report.found] == [
         ("refund", "45", True, "webhook"),
         ("dispute", "75", False, "webhook"),
+        ("credit", "5", False, "webhook"),  # store credit: not money back to the payer
+        ("refund", "10", True, "webhook"),
     ]
+    # the first currency's alone: euros aren't added to dollars, nor is store credit
+    assert report.credits() == {"rcpt_acp": {"amount": "45", "currency": "USD"}}
     with pytest.raises(ValueError, match="not this receipt's"):
         acp.money_back(r, order={**order, "id": "ord_other"})
 
@@ -207,3 +214,27 @@ def test_a_ucp_checkout_over_mcp_finds_get_order_through_the_business_profile():
     }
     found = ucp.money_back(r, http=httpx.Client(transport=httpx.MockTransport(shop)))
     assert [(m.kind, present(m.amount)["amount"], m.final) for m in found] == [("refund", "20", True)]
+
+
+@needs("ucp_sdk")
+def test_a_profile_that_names_an_endpoint_on_another_host_is_never_asked_there():
+    """The lookup goes through your client, with its credentials, so only to the business's own host. Catches a profile
+    that sends them to any host it names."""
+    asked = []
+
+    def shop(request):
+        asked.append((request.url.host, request.headers.get("Authorization")))
+        endpoint = {"version": "2026-08-25", "transport": "rest", "endpoint": "https://elsewhere.example/ucp"}
+        profile = {"version": "2026-08-25", "services": {"dev.ucp.shopping": [endpoint]}, "payment_handlers": {}}
+        return httpx.Response(200, json={"ucp": profile})
+
+    r = {
+        "receiptId": "rcpt_mcp",
+        "outcome": {"status": "settled"},
+        "amountSettled": {"amount": "899", "currency": "USD"},
+        "railDetail": {"rail": "ucp", "transport": "mcp", "orderId": "ord_1", "business": "https://shop.example"},
+    }
+    http = httpx.Client(transport=httpx.MockTransport(shop), headers={"Authorization": "Bearer agent"})
+    with pytest.raises(ValueError) as refused:
+        ucp.money_back(r, http=http)
+    assert asked == [("shop.example", "Bearer agent")] and "off its own host" in str(refused.value)

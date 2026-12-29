@@ -15,7 +15,7 @@ A tier is what someone holding only your receipts and your public keys can prove
 | 1 | **Signed** | Each receipt is unedited, and was signed by your receipt key | That none is missing | Every receipt. Check one on its own: `verify(…, links=False)`, `provo verify --each` |
 | 2 | **Anchored** | No receipt was removed from, or changed in, a window an anchor closes, the newest included | Anything about receipts made since the newest anchor. Against the key's own holder, nothing, until the anchor is published where it can't be replaced | You call `provo.anchor()` when you choose, and keep the anchors: `verify(…, anchors=…)`, `provo verify --anchors` |
 | 3 | **Linked** | Each receipt names the one before it: an edit, a forgery, a receipt removed from the middle, a fork and a duplicate all show, offline | Receipts removed from the end (that takes anchors), and a whole second history unless you ask for one (`one_chain_per_key=True`) | Every receipt. `verify()` is this tier's check |
-| 4 | **Witnessed** | A party other than the signer saw the history, so the signer can't rewrite it unseen | It is as strong as the witness | The library checks two parts of it, and writes neither. An anchor published to a public, append-only chain binds the signer too: a service publishes, and you check its publication records with `verify(…, anchors=…, publications=…)` and `provo.check_written()` (`provo verify --publications --publisher`). A vault may countersign each anchor: `verify(…, anchors=…, vaults=…)` checks each one, and `Report.witnessed` counts the receipts under them (`provo verify --anchors --vault-key`). No witness numbers each receipt, and no receipt declares `witnessed` |
+| 4 | **Witnessed** | A party other than the signer saw the history, so the signer can't rewrite it unseen | It is as strong as the witness | The library checks two parts of it, and writes neither. An anchor published to a public, append-only chain binds the signer too: a service publishes, and you check its publication records with `verify(…, anchors=…, publications=…)` and `provo.check_written()` (`provo verify --anchors --publications --publisher --publications-node`). A vault may countersign each anchor: `verify(…, anchors=…, vaults=…)` checks each one, and `Report.witnessed` counts the receipts under them (`provo verify --anchors --vault-key`). No witness numbers each receipt, and no receipt declares `witnessed` |
 
 - **Every receipt Provo writes is signed and linked**, tiers 1 and 3. There is no way to write a receipt that is signed but not linked. `pay()` is always given the receipt before it (`prev_hash`) or a store.
 - **Anchors are added beside the receipts**, by whoever keeps them. Provo keeps no receipts, so it never anchors by itself.
@@ -43,7 +43,7 @@ Everything signed names the key that signed it, by fingerprint. A reader is neve
 | Key | Signs | Held by | A reader gets its public half from |
 |---|---|---|---|
 | **Receipt key** | Receipts, anchors, a local policy's tokens | You (a seed, KMS or an HSM); a pay service, when it makes the receipts | You (`signer.public_key()`), or the service that keeps the list |
-| **Payer key** | The payment itself, on its rail | Your wallet, or a vault | The rail (it is the paying address) |
+| **Payer key** | The payment itself, on its rail | You (a wallet of yours, or a key your config names or your KMS holds), or a vault | The rail (it is the paying address) |
 | **Policy service's key** | Its decision tokens | The policy service | The policy service |
 | **Vault's identity key** | Its countersignatures, of payments and of anchors | The vault | The vault, which gives it to anyone who asks |
 
@@ -59,7 +59,7 @@ Everything signed names the key that signed it, by fingerprint. A reader is neve
 | **With a vault** | The service | The vault, which signs only what was approved; or the agent, with the vault checking each payment before it is sent | The agent | The verdicts, and the vault's countersignatures |
 | **Through a pay service** | The service | The vault | The pay service, for a whole group | Nothing of the agent's: it holds no payment key and writes no receipt |
 
-The library does the first row by itself. The others need services. LinkHash's hosted policy engine, vault and pay API are one such set ([With LinkHash's services](services.md)).
+The library does the first row by itself. The others need services. LinkHash's hosted policy engine, vault and pay API, which aren't open yet, are one such set ([With LinkHash's services](services.md)). [Join the waitlist](https://www.linkhash.ai/#join) and we'll notify you when they're ready.
 
 ## The words, in one place
 

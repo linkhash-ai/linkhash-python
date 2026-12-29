@@ -38,7 +38,7 @@
 
 - **A `ValueError` about a setting of the policy engine's.** `policy(url=…)` takes `enrollment_token`, `instance_key` and `instrument`, in code or in the config's `policy` section, and the error names the one it can't read or doesn't take. The config's section is used only when its `url` is the address you gave ([A policy engine decides](limits.md#a-policy-engine-decides-policyurl)).
 - **An `IntegrationError`.** The engine turned this agent away as it is set up, and `e.code` says why ([the engine's codes](../specs/linkhash-service-protocol.md#133-the-engines-codes)). A first run with no enrollment token, or one already used up, is one such case: ask the engine's people for a new token.
-- **A payment raised `PolicyUnavailable`, and its receipt is `failed` with `policy_unavailable`.** The engine couldn't be reached, or couldn't answer. Nothing was decided or signed. Pay again under the same idempotency key once the engine is back.
+- **A payment raised `PolicyUnavailable`, and its receipt is `failed` with `policy_unavailable`.** The engine couldn't be reached, or couldn't answer. Nothing was decided or sent. Pay again under the same idempotency key once the engine is back.
 - **A receipt is `policy_blocked` with `engine_error: IntegrationError`.** The setup is wrong, for example an instrument your group may not use, or a key that was revoked. The log has the engine's own words.
 - **A receipt is `policy_blocked` with `engine_error: PolicyServiceError`.** A verdict didn't check against the engine's published key.
 - **Two processes share one instance key file.** Each request's number is higher than the last; processes sharing a key must share one count. Give each running copy a file of its own.
@@ -61,7 +61,7 @@ These are the rest, and the ones that cross rails.
 - **After a version-2 payment, the SDK's client fails on a 402 that asks again with a version-1 payload in its `PAYMENT-REQUIRED` header** (x402 2.28.0, the SDK's behavior: its `PaymentRequiredV1` has no `extensions`). The request raises before Provo can read the seller's answer. A version-1 payment asked again that way is read as usual: its price is `maxAmountRequired`.
 - **A facilitator may write words after a reason's name** (x402.org: `invalid_exact_evm_transaction_failed: Missing or invalid parameters…`, its node refusing its settlement transaction). Provo reads the name, and the words only to tell a refused send from one that timed out. That name isn't among the SDK's reasons, so the SDK checker records it as seen live.
 - **Timeouts:** a paid request waits while the seller settles on-chain, often for several seconds.
-  - `requests` has no default timeout, so Provo gives a `requests` client 60 seconds when you set none. If you set one, allow 60 seconds or more: `provo.http(url, timeout=60)`.
+  - `requests` has no default timeout, so `pay()` and `quote()` give a `requests` client you attached 60 seconds when you set none. In a `payment()` block of your own, pass `timeout=` yourself. If you set one, allow 60 seconds or more: `provo.http(url, timeout=60)`.
   - An httpx client keeps its own timeout, 5 seconds by default. Raise it for paid requests.
   - A timeout after the payment was sent is `settlement_unknown`.
 

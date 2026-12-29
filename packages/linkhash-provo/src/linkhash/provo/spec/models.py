@@ -5,7 +5,9 @@ from decimal import Context, Decimal
 
 __all__ = [
     "EXACT",
+    "UNREADABLE_PRICE",
     "Money",
+    "holdable",
 ]
 
 # Every amount Provo computes (minor units to decimals, sums, rates) runs under localcontext(EXACT), so it is exact
@@ -88,3 +90,20 @@ class Money:
         if d is None:
             return None
         return cls(amount=d["amount"], currency=d["currency"])
+
+
+UNREADABLE_PRICE = "the price can't be read: it isn't an amount of zero or more, in a currency"
+
+
+def holdable(amount: dict | None) -> dict | None:
+    """Return the amount as given, or None when a receipt can't hold it: below zero, say, or in no currency.
+
+    A price is the seller's own word. A receipt that held one like that wouldn't verify, and neither would its chain.
+
+    Args:
+        amount: The amount as a receipt's Money dict, or None.
+    """
+    try:
+        return amount if amount is None or Money(**amount) else None
+    except (TypeError, ValueError):
+        return None

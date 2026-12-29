@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..._adapters._money_back import MoneyBack
-from ..._adapters.block._receipts import fiat
+from ..._internal._money_back import MoneyBack
+from ..._internal.block._receipts import fiat
 from ...spec.receipt import as_dict
 
 if TYPE_CHECKING:

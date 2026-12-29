@@ -67,3 +67,12 @@ def payees(*ids):
     from ap2.sdk.generated.types.merchant import Merchant as ApMerchant
 
     return AllowedPayees(allowed=[ApMerchant(id=i, name=i) for i in ids])
+
+
+def reference(open_checkout_mandate):
+    """AP2's PaymentReference: the payment is for the open checkout mandate this names by its hash, as AP2's own
+    sample makes it."""
+    from ap2.sdk.generated.open_payment_mandate import PaymentReference
+    from ap2.sdk.sdjwt.common import compute_sd_hash, parse_token
+
+    return PaymentReference(conditional_transaction_id=compute_sd_hash(parse_token(open_checkout_mandate)))

@@ -84,7 +84,7 @@ def voucher_signer(signature: str, *, channel: str, cumulative: int, chain_id: i
     "x402 Batch Settlement" domain on its chain and contract), or None when the signature doesn't read."""
     from eth_abi.abi import encode
 
-    from ..._adapters._evm import signer_of_digest
+    from ..._internal._evm import signer_of_digest
 
     try:  # a hostile channel, amount, chain or contract can't be encoded: then no one signed it
         name, version = DOMAIN

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from linkhash.core.parse import dict_at
 
-from ..._adapters._install import pip
-from ..._adapters.block._checks import RailChecks
+from ..._internal._install import pip
+from ..._internal.block._checks import RailChecks
 from ...spec._holds import moved_though_failed
 from ...spec.channels import check_chains
 from . import _escrow
@@ -19,9 +19,9 @@ class MPPChecks(RailChecks):
     a failed payment whose pushed transfer moved is recorded as `failed` with `credential_invalid`, so its hold
     stays spent; and a session request's voucher is signed by its channel's signer for its running total.
 
-    Across every chain at once, since many instances of an agent can share one key: for each payment channel, no
-    more is settled or returned than was escrowed, running totals only rise, and each deposit and each on-chain
-    movement is recorded once.
+    Across every chain at once, since many instances of an agent can share one key: for each payment channel, no more
+    is settled or returned than was escrowed, settlements' running totals only rise, each request's is above the last
+    one shown accepted, and each deposit and each on-chain movement is recorded once.
     """
 
     rail = RAIL

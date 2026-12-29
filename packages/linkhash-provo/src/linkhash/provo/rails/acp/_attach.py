@@ -3,23 +3,25 @@
 from __future__ import annotations
 
 import json
+import uuid
 from typing import TYPE_CHECKING, Any
 
 from linkhash.core.times import now_rfc3339
 
-from ..._adapters._caps import Cap
-from ..._adapters._caps import caps as _caps
-from ..._adapters._caps import over as _over
-from ..._adapters._checkout import _json, watch
-from ..._adapters._policy import attached
-from ..._adapters._reply import http_reply
-from ..._adapters.block._deciding import deny
-from ..._adapters.block._errors import NO_BLOCK, NoPaymentBlock, OnePaymentPerBlock
-from ..._adapters.block._receipts import fiat
-from ..._adapters.block._refusing import refusal
-from ..._adapters.block._state import claim, current, governed, joins
-from ..._adapters.picking._marks import attach_once, before_credential, mark
-from ._common import ATTACHMENT, RAIL, _total, log
+from ..._internal._caps import Cap
+from ..._internal._caps import caps as _caps
+from ..._internal._caps import over as _over
+from ..._internal._checkout import _json, currency, watch
+from ..._internal._header_key import header_key
+from ..._internal._policy import attached
+from ..._internal._reply import http_reply
+from ..._internal.block._deciding import deny
+from ..._internal.block._errors import NO_BLOCK, NoPaymentBlock, OnePaymentPerBlock
+from ..._internal.block._receipts import fiat
+from ..._internal.block._refusing import refusal
+from ..._internal.block._state import claim, current, governed, joins
+from ..._internal.picking._marks import attach_once, before_credential, mark
+from ._common import ATTACHMENT, RAIL, SPEC_VERSION, _total, log
 from ._outcome import _offer
 from ._receipt import _Receipts
 
@@ -30,8 +32,8 @@ if TYPE_CHECKING:
     import httpx
     from linkhash.core.signing import RecordSigner
 
-    from ..._adapters._policy import Policies
-    from ..._adapters.block._block_state import BlockState
+    from ..._internal._policy import Policies
+    from ..._internal.block._block_state import BlockState
 
 
 def attach[C: httpx.Client | httpx.AsyncClient](
@@ -44,9 +46,10 @@ def attach[C: httpx.Client | httpx.AsyncClient](
     """Watch the ACP checkout calls made through your httpx client, and return the same client.
 
     Attach every client you check out through: to the merchant, to the payment provider, or both. Inside a `payment()`
-    block, Provo reads (never changes) the session the merchant last returned, the allowance you delegated, and what
-    `complete` returned. If your `complete` request has no `Idempotency-Key`, Provo sets it to the block's idempotency
-    key, so a retry with the same key can't charge twice.
+    block, Provo reads the session the merchant last returned, the allowance you delegated, and what `complete`
+    returned. It adds only the headers ACP requires, where your request has none: `API-Version`, and an
+    `Idempotency-Key` on each POST. On `complete` and `cancel` that is the block's idempotency key, so a retry with the
+    same key can't charge twice.
 
     Args:
         signer: The key that signs the receipts.
@@ -93,6 +96,16 @@ def _session_url(url: httpx.URL, session_id: str) -> str:
     return f"{url.scheme}://{url.netloc.decode()}{path[:cut]}/{session_id}"
 
 
+def _add_headers(request: httpx.Request, kind: str, key: str | None = None) -> None:
+    """Give an ACP request the headers ACP requires, when yours has none: `API-Version`, and on a POST an
+    `Idempotency-Key`: `key`, or one of its own, so two checkouts opened alike are two."""
+    if kind == "other":
+        return
+    request.headers.setdefault("API-Version", SPEC_VERSION)
+    if request.method == "POST":
+        request.headers.setdefault("Idempotency-Key", key or str(uuid.uuid4()))
+
+
 class _Attachment(_Receipts):
     """What `attach()` adds to a client: the request and response hooks, and the receipt they make."""
 
@@ -110,7 +123,10 @@ class _Attachment(_Receipts):
         if state is None:
             if kind == "complete" and request.method == "POST":  # a payment where no block is open: not sent
                 raise NoPaymentBlock(NO_BLOCK)
+            _add_headers(request, kind)
             return
+        if kind not in ("complete", "cancel"):  # those two get the block's own key, below
+            _add_headers(request, kind)
         if kind in ("complete", "cancel") and request.method == "POST" and sid:
             # what's checked and recorded is the session being completed, not the last one seen
             state.acp.session = (state.acp.sessions or {}).get(str(sid)) or {}
@@ -122,6 +138,8 @@ class _Attachment(_Receipts):
             raise OnePaymentPerBlock(f"one payment per payment() block: this {kind} wasn't sent")
         if self._over_cap(state, kind, sid, request) or (yield from self._check_policies(state, kind, sid, request)):
             raise refusal(state)  # before the token is issued, or complete is sent
+        if kind in ("complete", "cancel") and request.method == "POST":
+            _add_headers(request, kind, header_key(state.key)[:255])  # not in the try: with no key, nothing is sent
         try:
             if kind == "delegate" and request.method == "POST":
                 body = json.loads(request.content or b"{}")
@@ -129,8 +147,6 @@ class _Attachment(_Receipts):
                 self._record_allowance(state, body.get("allowance") or {}, method)
             elif kind in ("complete", "cancel") and request.method == "POST":
                 claim(state, self)
-                if "Idempotency-Key" not in request.headers:
-                    request.headers["Idempotency-Key"] = state.key[:255]
                 state.acp.call = kind
                 state.acp.session_id = sid
                 state.acp.session_url = _session_url(request.url, sid) if sid else None
@@ -165,11 +181,11 @@ class _Attachment(_Receipts):
             session = state.acp.session or {}
             return (yield from self._decide_at(state, state.authorized, None, session, sid, request))
         session = state.acp.session or {}
-        total = _total(session)
-        if total is None or not session.get("currency"):
+        amount = _money_of(session)
+        if amount is None:
             reason = "the checkout's total isn't known: create, update or fetch the session inside the block"
             return self._deny(state, sid, request, reason)
-        return (yield from self._decide_at(state, fiat(total, session["currency"]), None, session, sid, request))
+        return (yield from self._decide_at(state, amount, None, session, sid, request))
 
     def allowance_steps(self, state: BlockState, allowance: dict, method: dict) -> Generator[Any, Any, None]:
         """Decide and record a delegated allowance asked for outside this client.
@@ -321,8 +337,8 @@ class _Attachment(_Receipts):
 
 def _money_of(session: dict) -> dict | None:
     """The most a session charges, its total, as a Money dict; None when it isn't known."""
-    total = _total(session)
-    return fiat(total, session["currency"]) if total is not None and session.get("currency") else None
+    total, named = _total(session), currency(session)
+    return fiat(total, named) if total is not None and named else None
 
 
 def _allowed(allowance: dict) -> dict | None:

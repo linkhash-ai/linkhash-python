@@ -5,8 +5,9 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from ..._adapters.block._receipts import iso_decimals, money
-from ..._adapters.block._refusing import unknown
+from ..._internal.block._receipts import iso_decimals, money
+from ..._internal.block._refusing import unknown
+from ...spec.models import UNREADABLE_PRICE, holdable
 from ...spec.outcome import ErrorCode, Outcome, Stage
 
 if TYPE_CHECKING:
@@ -130,8 +131,22 @@ class Tokens:
             return EVM_TOKENS[currency.lower()]
         return currency, None
 
+    def _price(self, challenge: ChallengeLike) -> dict | None:
+        """The challenge's amount, as a Money dict, or None when a receipt can't hold it."""
+        symbol, decimals = self.token_of(challenge)
+        try:
+            return holdable(money((challenge.request or {}).get("amount") or 0, decimals, symbol))
+        except (TypeError, ValueError):  # not a whole number of the token's units
+            return None
+
+    def _payable(self, challenge: ChallengeLike) -> bool:
+        """Whether its amount can be read, so that what is paid can be recorded."""
+        return self.token_of(challenge)[1] is not None and self._price(challenge) is not None
+
     def _unreadable(self, challenge: ChallengeLike) -> str:
         """Why a challenge's amount can't be read, for its receipt."""
+        if self.token_of(challenge)[1] is not None:
+            return UNREADABLE_PRICE
         symbol, decimals = self._known(challenge)
         if decimals is None:
             return "unknown token decimals (declare it in assets=)"
@@ -150,7 +165,7 @@ class Tokens:
         else:
             network = f"{challenge.method}:{chain}" if chain is not None else challenge.method
         return {
-            "amount": money(r.get("amount") or 0, decimals, symbol),
+            "amount": self._price(challenge),
             "offerRef": challenge.id,
             "expires": challenge.expires,
             "network": network,

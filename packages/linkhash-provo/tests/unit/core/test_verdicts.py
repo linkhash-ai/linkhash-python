@@ -1,8 +1,10 @@
 """Verdicts (PRF §3.8): every decision about a payment, the one answer they combine to, and what verify refuses."""
 
 import pytest
+from support.receipts import whole
 from support.values import present
 
+from linkhash.provo import LocalSigner, Outcome, seal, verify
 from linkhash.provo.spec.verdicts import combine, deciding, decision, policy_ids, problem
 
 
@@ -52,6 +54,8 @@ def test_which_policies_decided_a_receipt():
         ({"kind": "allow", "decisions": []}, "non-empty list"),
         ({"kind": "allow", "decisions": [{"kind": "allow"}]}, "malformed decision"),
         ({"kind": "allow", "decisions": [{**d("allow"), "kind": "maybe"}]}, "isn't one PRF"),
+        ({"kind": "allow", "decisions": [{**d("allow"), "policyMode": "audit"}]}, "isn't one PRF"),
+        ({"kind": "allow", "decisions": [{**d("allow"), "vaultCountersignature": "ok"}]}, "vaultCountersignature is"),
         ({"kind": "allow", "decisions": [{**d("allow"), "decisionId": ""}]}, "decisionId"),
         ({"kind": "allow", "decisions": [{**d("allow"), "policyId": 7}]}, "policyId"),
         ({"kind": "deny", "decisions": [{**d("deny"), "reasons": "no"}]}, "reasons"),
@@ -62,5 +66,60 @@ def test_which_policies_decided_a_receipt():
     ],
 )
 def test_what_verify_refuses_in_a_verdict(verdict, why):
-    assert why in problem(verdict)
+    assert why in str(problem(verdict))
     assert problem(None) is None and problem(combine([d("allow"), d("ask", pid="org")])) is None
+
+
+KEY = LocalSigner(bytes(range(32)))
+DENIED = decision("deny", ["over budget"], decision_id="dec_1", policy_id="org")
+ASKED = decision("ask", ["over 1.00"], decision_id="dec_1", policy_id="org")
+SETTLED = {"status": "settled"}
+NAMES_ANOTHER = "a policy_blocked receipt's verdict denies it, and its outcome names that decision (decisionId)"
+NOT_WAITING = "its verdict asked for approval: the outcome is pending (human_approval), naming that decision"
+
+
+def blocked(decision_id: str) -> dict:
+    return Outcome.policy_blocked(decision_id=decision_id).to_dict()
+
+
+def waiting(decision_id: str, reason: str = "human_approval") -> dict:
+    return {"status": "pending", "pendingReason": reason, "decisionId": decision_id}
+
+
+def checked(decided: dict | None, outcome: dict):
+    """verify() on one receipt, signed by its agent, that holds this decision and this outcome."""
+    body = whole(
+        {
+            "receiptId": "rcpt_1",
+            "agent": {"name": "a", "keyFingerprint": KEY.fingerprint, "signer": "local"},
+            "verdict": combine([decided]) if decided else None,
+            "outcome": outcome,
+        }
+    )
+    return verify([seal(body, None, KEY)], [KEY.public_key()])
+
+
+@pytest.mark.parametrize(
+    "decided, outcome, why",
+    [
+        (DENIED, SETTLED, "its verdict denied the payment, but its outcome is settled"),
+        (DENIED, {"status": "settlement_unknown"}, "but its outcome is settlement_unknown"),
+        (ASKED, SETTLED, NOT_WAITING),  # paid without the approval it asked for
+        (ASKED, waiting("dec_1", "counterparty"), NOT_WAITING),
+        (ASKED, waiting("dec_2"), NOT_WAITING),
+        (None, blocked("dec_1"), NAMES_ANOTHER),
+        (d("allow"), blocked("dec_1"), NAMES_ANOTHER),
+        (DENIED, blocked("dec_2"), NAMES_ANOTHER),
+    ],
+)
+def test_a_verdict_and_an_outcome_that_contradict_each_other_don_t_verify(decided, outcome, why):
+    """Catches a payment made though a policy denied it, or before a person approved it, and a refusal no decision
+    on the receipt made."""
+    report = checked(decided, outcome)
+    assert not report.ok and why in str(report.error)
+
+
+def test_a_verdict_and_the_outcome_it_led_to_verify():
+    for decided, outcome in ((DENIED, blocked("dec_1")), (ASKED, waiting("dec_1")), (d("allow"), SETTLED)):
+        report = checked(decided, outcome)
+        assert report.ok, report.error

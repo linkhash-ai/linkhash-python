@@ -43,16 +43,17 @@ p = provo.pay(url, rails=rails, options=provo.ucp(cart=…, credential=step, cre
 - **The open mandates.** The user's bank or agent provider signs them, with the agent's AP2 key as their holder (`cnf`). There are two: a payment mandate, which says how much, and a checkout mandate, which says which shops and which items.
 - **What `mandate()` refuses.** It raises `ValueError` for a mandate that doesn't verify against `issuer_key`, has expired or isn't valid yet, is bound to another key, or counts in a currency that isn't ISO 4217's, such as a token. AP2's own `verify` doesn't check expiry, so Provo does.
 - **On a UCP checkout under UCP's AP2 extension.** Use `pay(..., mandates=m)`, or `with m:` around a `payment()` block. Either way, go through rails set up or a client attached with your policy (`policy=limits`).
-- **The order of checks.** Your policy decides the checkout's total first. Then `ucp.mandates(shop, checkout, credential_provider=…)` checks, in order:
-  1. the business's signature,
-  2. the payment against the user's payment mandate,
-  3. the checkout against the open checkout mandate.
+- **The order of checks.** `ucp.mandates(shop, checkout, credential_provider=…)` checks, in order:
+  1. the business's signature, when you gave its keys,
+  2. the checkout's total, by your policy,
+  3. the payment against the user's payment mandate. One that names its checkout mandate (AP2's `payment.reference`) pays only under that one, so give `mandate()` that `checkout_mandate=`,
+  4. the checkout against the open checkout mandate.
 
-  It then writes both closed mandates, before the payment token is asked for. As AP2 orders it, your credential provider gets the payment mandate, checks it, and issues the payment token that carries it ([A UCP checkout under the user's mandates](#a-ucp-checkout-under-the-users-mandates)).
-- **If it doesn't fit, nothing is written or sent.** The receipt is `policy_blocked`, its verdict gives AP2's reason, and the block raises `provo.MandateViolation`, a kind of `PolicyBlocked`.
+  It then hands you both closed mandates, before the payment token is asked for. As AP2 orders it, your credential provider gets the payment mandate, checks it, and issues the payment token that carries it ([A UCP checkout under the user's mandates](#a-ucp-checkout-under-the-users-mandates)).
+- **If it doesn't fit, nothing is sent,** and no payment token is asked for. The receipt is `policy_blocked`, its verdict gives AP2's reason, and the block raises `provo.MandateViolation`, a kind of `PolicyBlocked`.
 - **After each payment, what it charged.** A settled payment counts at its `amountSettled`. A `settlement_unknown` or `pending` one counts at its `intent.maxMoney`, since money may have moved, until `resolve()` records the real amount. A charge above what was authorized is flagged on the receipt as `settled_above_ceiling` and listed in `m.violations`.
 - **Several mandates, one per currency.** Use `mandates=[usd, eur]`, or nested `with` blocks. Each checkout is decided by the mandate that counts its currency. Two that count the same currency raise `ValueError` when you call, before anything is sent.
-- **The receipts.** `intent.mandateRef` is `ap2:<open mandate>:<closed mandate>`. The first part is the open mandate's digest, `m.id`. The second is AP2's own receipt reference, the SHA-256 of the closed mandate's JWT. `p.mandate` is the closed payment mandate itself.
+- **The receipts.** `intent.mandateRef` is `ap2:<open mandate>:<closed mandate>`. The first part is the open mandate's digest, `m.id`. The second is AP2's own receipt reference, the SHA-256 of the closed mandate's JWT. `p.mandate` is the whole presentation: the open payment mandate and the closed one.
 - **Made once, then passed or opened.** `mandate()` makes the mandate. Pass it to `pay()` or `quote()` as `mandates=`, or open it as a block with `with m:`. Unlike your policy, which is given once where the rails are set up or attached ([Your own limits](limits.md#how-it-works)), a mandate goes with each payment.
 - **Checkouts at once can't overspend it.** Like a policy, one mandate object holds what each checkout it decides may charge. That holds whether it's given to each checkout or open in each thread. It reads `receipts=` once, when it's made.
 
@@ -119,7 +120,9 @@ with open("agent.jwk", "w") as f:
 ```
 <!-- /example:ap2-issue -->
 
-**A budget is for repeated payments.** AP2 counts `payment.budget` across the payments that `payment.agent_recurrence` allows. Here that is `ON_DEMAND`, whenever the agent needs to; `max_occurrences` caps how many. AP2's SDK refuses recurrence without an amount range and a budget beside it. A mandate for one purchase needs neither, only an amount range.
+**A budget is for repeated payments.** AP2 counts `payment.budget` across the payments that `payment.agent_recurrence` allows. Here that is `ON_DEMAND`, whenever the agent needs to; `max_occurrences` caps how many. AP2's SDK refuses recurrence without an amount range and a budget beside it.
+
+**An amount range alone limits each payment, not how many or the total.** Three checkouts of 300 USD all pass a mandate whose only limit is 500 USD a payment. To cap the total, add a budget. To cap the count, add recurrence with `max_occurrences`, and the budget AP2's SDK asks for beside it: `max_occurrences=1` is a mandate for one purchase.
 
 ## A UCP checkout under the user's mandates
 
@@ -130,14 +133,19 @@ A UCP business that uses the AP2 mandates extension signs each checkout. At `com
 
 Both are bound to the signed checkout's hash, so neither can be used for another checkout.
 
-Your policy decides the checkout's total first. Then `ucp.mandates(shop, checkout, credential_provider=…)`, inside the `payment()` block, does the rest in order:
+`ucp.mandates(shop, checkout, credential_provider=…)`, inside the `payment()` block, does this in order:
 
-1. It checks the business's signature.
-2. It checks the payment against the user's payment mandate, the budget.
-3. It checks the checkout against the user's open checkout mandate: which shops, which items.
-4. Only then does it write both closed mandates.
+1. It checks the business's signature, when you gave its keys.
+2. Your policy decides the checkout's total.
+3. It checks the payment against the user's payment mandate, the budget.
+4. It checks the checkout against the user's open checkout mandate: which shops, which items.
+5. Only then does it hand you both closed mandates.
 
-If anything says no, nothing is written and nothing is sent. The block raises `PolicyBlocked`, or `MandateViolation` when it's the mandate, and the receipt is `policy_blocked`. Once the budget is spent, no closed mandate is written, so there's none to hand a business.
+If anything says no, nothing is sent, and no payment token is asked for:
+
+- **The business's signature doesn't hold:** the block raises `ucp.MerchantAuthorizationInvalid`, and the receipt is `failed`.
+- **Your policy or the mandate refuses:** the block raises `PolicyBlocked`, or `MandateViolation` when it's the mandate, and the receipt is `policy_blocked`.
+- **The closed payment mandate is signed before it's checked.** So when the mandate refuses, `ucp.mandates()` returns none, but the refused receipt can carry it, in `intent.mandate`.
 
 Then comes AP2's own order, from its flows for an agent that pays on its own under open mandates:
 
@@ -188,7 +196,7 @@ with (
 ):
     checkout = shop.post("/checkout-sessions", json={"line_items": [{"item": {"id": "fares"}, "quantity": 1}]}).json()
     try:
-        # your policy, the business's signature, the user's mandates; then both closed, the payment mandate for PROVIDER
+        # the business's signature, your policy, the user's mandates; then both closed, the payment mandate for PROVIDER
         signed = ucp.mandates(shop, checkout, credential_provider=PROVIDER)
         # AP2: your credential provider checks the payment mandate, then issues the payment token that carries it
         asked = {"checkout_id": checkout["id"], "payment_mandate": signed["payment_mandate"]}
@@ -200,7 +208,7 @@ with (
             json={"payment": {"instruments": [instrument]}, "ap2": {"checkout_mandate": signed["checkout_mandate"]}},
         )
     except PolicyBlocked as e:  # your policy, or the user's mandate (MandateViolation), said no
-        print("refused before signing:", e)
+        print("refused, nothing sent:", e)
 
 with saved.open("a") as f:
     f.write(json.dumps(p.receipt.to_dict()) + "\n")
@@ -226,9 +234,9 @@ settled True True
 - **A token asked for too early isn't asked for at all.** For a signed checkout, a token request before `ucp.mandates()` has closed the mandates raises `ucp.MandateRequired`. The provider must see the payment mandate first.
 - **The receipt.** `railDetail` carries `checkoutHash`, the signed checkout's hash, then `merchantAuthorizationKid` and `merchantAuthorizationVerified`, and `checkoutMandateRef`, the hash of the closed checkout mandate sent. `intent.mandateRef` names the payment mandate. Its `verdict` lists your policy's decision first, then the mandate's.
 - **Asking the user.** Provo writes the mandates from what it's given. The user may approve each checkout first: in AP2's "human present" flow, the bank issues a checkout mandate for that one checkout. Or the user may approve once, for some shops, as here. That is your app's choice.
-- **Quoting first.** `provo.quote(url, rails=[shop], options=provo.ucp(cart=…), mandates=m)` checks the signed checkout as `pay()` would: your policy, then the signature, the payment mandate and the open checkout mandate. It opens the checkout to price it.
+- **Quoting first.** `provo.quote(url, rails=[shop], options=provo.ucp(cart=…), mandates=m)` checks the signed checkout as `pay()` would: the signature, then your policy, the payment mandate and the open checkout mandate. A signature that doesn't hold makes the quote `unsupported`. It opens the checkout to price it.
 
-  It closes no mandate, asks for no token, holds nothing and completes nothing. So a checkout they refuse shows its `deny` on the quote, before the user is asked to confirm it. A quote needs no credential provider, since its closed mandate is never sent.
+  It hands out no closed mandate, asks for no token, holds nothing and completes nothing. So a checkout they refuse shows its `deny` on the quote, before the user is asked to confirm it. A quote needs no credential provider, since its closed mandate is never sent.
 
 **Your credential provider, in production.** Provo's part ends when it hands the payment mandate to your step. What the provider then does decides whether a token can leak, be replayed, or pay too much. A real one does these:
 
@@ -332,7 +340,7 @@ The presentation itself is the user's open mandate and this payment's closed one
   - The presentation comes back on `p.receipt.beside["mandate"]`, outside the receipt and its hash.
   - Keep it with the receipt to check the receipt against its mandate later. A store with `beside(receipt_id, values)` is given it once the receipt is kept, with `apay(store=…)`.
   - Erase it when you must. The receipt still verifies, and its mandate checks then say they weren't run.
-- **Your own.** `kept("mandate", presentation, signer)` returns `({"mandate": presentation or None}, presentation or None)`. That is the receipt's `intent.mandate`, and what to keep beside it ([`linkhash.provo.spec.personal`](../packages/linkhash-provo/src/linkhash/provo/spec/personal.py)).
+- **Your own.** `kept("mandate", presentation, signer, idempotency_key=…)` returns `({"mandate": presentation or None}, presentation or None)`. That is the receipt's `intent.mandate`, and what to keep beside it ([`linkhash.provo.spec.personal`](../packages/linkhash-provo/src/linkhash/provo/spec/personal.py)).
 
 ## What to check, and what Provo can't
 
@@ -376,14 +384,14 @@ A receipt under a mandate in another currency is a violation, since nothing is c
 - **The mandate itself.** Each receipt carries its mandate or is given it beside. The mandate hashes to the receipt's `mandateRef`, and an issuer you trust signed it.
   - A mandate given beside a receipt it wasn't made for is a finding, naming the receipt.
   - A receipt that names a mandate, with none inside and none given, is no finding. Its mandate checks aren't run, and the report says so in `unchecked`. Ask for the mandates of every receipt you're shown that names one: a claim nobody can show you was never checked.
-- **The money limits, from what each receipt says was charged.** These are the most per payment, the budget, how many payments, and when. They're counted the way `mandate()` counts. So an agent that lost track of its past receipts and overspent, such as two processes, shows up here.
-- **Whom and with what, from each receipt's own closed mandate.** These are the payees, the instruments and the checkout.
+- **The money limits, from what each receipt says was charged.** These are the most per payment, the budget, how many payments, and the mandate's dates. AP2's SDK counts `max_occurrences` but doesn't enforce `frequency`, so a `MONTHLY` mandate can be used twice in a month. They're counted the way `mandate()` counts. So an agent that lost track of its past receipts and overspent, such as two processes, shows up here.
+- **Whom and with what, from each receipt's own closed mandate.** These are the payees and the instruments. The checkout isn't compared, and neither is `payment.reference`, since no receipt carries the open checkout mandate.
 
 **As one of `verify`'s layers.** `verify(receipts, keys, checks=[UCPChecks(), MandateChecks(issuer_keys=…, mandates=…)])` stops at the first receipt that went beyond its mandate. A list given as `checks=` runs only those, so name each rail's checks you want beside it.
 
 **From the command line.** `provo verify receipts.jsonl --receipt-signer-key agent.pub --mandate-issuer-keys banks.jwks` checks the chain, then each mandate. Checking mandates needs the AP2 SDK installed ([Install](#install)).
 
-- **What it prints.** Per mandate, what was spent and what's left, and every receipt beyond it with its line number. It exits 1 if there's one.
+- **What it prints.** Per mandate, what was spent and what's left, and every receipt beyond it with its line number. It exits 1 if there's a violation. Spend over a budget is a flag, and exits 0 (below).
 - **`--mandate-issuer-keys`** takes a JWKS file with several issuers, or a single JWK, and can be repeated. Without it, the command says how many receipts weren't checked against their mandates.
 - **`--mandates mandates.jsonl`** gives the mandates kept beside the receipts, one JSON object per line: `{"receiptId": …, "mandate": the presentation}`. Without them, it says per mandate how many receipts were made under it with the mandate beside them and weren't checked.
 - **`provo verify --help`** explains every option.
@@ -434,13 +442,13 @@ mandate nnWKP04X36n8…: 2 receipts, issued by bank, spent 600 USD, 0 USD left, 
 ```
 
 - **Spend over a budget is a flag, and the command exits 0.** Money may have come back outside Provo ([Money that came back: refunds and disputes](your-chain.md#money-that-came-back-refunds-and-disputes)).
-- **Anything else beyond the mandate is a violation, and the command exits 1.** That is a receipt beyond its mandate in a way no refund explains, such as a payee the mandate doesn't allow, or a mandate it names but doesn't carry. It's listed as `BEYOND IT at line …`.
+- **Anything else beyond the mandate is a violation, and the command exits 1.** That is a receipt beyond its mandate in a way no refund explains, such as a payee the mandate doesn't allow, or a mandate that no issuer you trust signed. It's listed as `BEYOND IT at line …`.
+- **A mandate a receipt names, with none inside and none given, isn't a violation.** The command says it wasn't checked, and exits 0.
 
 **Passing what came back.** Without credits, the receipts can't tell overspending from money that came back outside Provo. That's why `check_chain` reports spend over a `Budget` in `flags`, not `violations`, and `ok` stays true.
 
 - Run `check_refunds` ([Money that came back: refunds and disputes](your-chain.md#money-that-came-back-refunds-and-disputes)) and pass its credits: `check_chain(…, credits=report.credits())`, and `MandateChecks(…, credits=…)`. Spend still over the budget is then a violation, and what came back explains the rest.
 - `mandate(…, credits=…)` gives the money back to the budget the same way, before a payment.
-- Mandates for one payment, a closed or `upto` mandate, aren't affected.
 
 **Who checks a closed mandate.** On UCP, as AP2 orders it:
 
@@ -474,7 +482,7 @@ ACP has no mandates. The card issuers Provo reads, Stripe Issuing and Lithic, ha
 - `ucp.MandateRequired` is raised for a signed checkout paid with no mandate, or before its mandates are closed.
 - On an event loop, `await ucp.amandates(shop, checkout, credential_provider=…)` does the same, with each policy's engine awaited. `apay()` calls it.
 
-**`payment(..., payee=None, instrument=None)`** takes the payee and instrument as the mandate names them ([What to check, and what Provo can't](#what-to-check-and-what-provo-cant)). `mandate_ref=` is for receipts outside a `mandate()` block; inside one it raises `ValueError`. `p.mandate` is the closed AP2 payment mandate for this payment.
+**`payment(..., payee=None, instrument=None)`** takes the payee and instrument as the mandate names them ([What to check, and what Provo can't](#what-to-check-and-what-provo-cant)). `mandate_ref=` is for receipts outside a `mandate()` block; inside one it raises `ValueError`. `p.mandate` is this payment's whole presentation: the open payment mandate, then the closed one.
 
 **The AP2 SDK's own quirks,** at the pinned commit:
 

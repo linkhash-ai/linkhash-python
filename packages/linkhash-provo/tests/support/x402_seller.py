@@ -1,6 +1,7 @@
 """A local x402 seller for offline tests: answers like a real one (v1 or v2),
 in each of the ways a real one can (settled, failed, pending, lost, refused)."""
 
+import base64
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -40,7 +41,8 @@ class StubSeller(Served):
         self.network = NET  # the CAIP-2 network its offers (v2) are on
         self.pay_to = PAYTO  # the address its offers (v2) pay
         self.valid_for = 120  # max_timeout_seconds its offers give (the SDK signs validBefore = now + it)
-        self.settles = None  # what its settlement reply says instead ({SettleResponse field: value}), mode "ok"
+        self.settles: dict | None = None  # what its settlement reply says instead, by SettleResponse field, mode "ok"
+        self.adds: dict = {}  # members of its own its settlement reply has too
         self.settles_at = None  # what its settlement reports it charged, atomic (the facilitator's amount); None: none
         self.again_in_v1_header = False  # it asks again (mode "refuse") with a version-1 payload in PAYMENT-REQUIRED
         # mode "fail": the facilitator's errorReason (one x402 2.28.0 declares), and the transaction it names ("": none)
@@ -102,8 +104,13 @@ class StubSeller(Served):
                 )
                 if s.settles is not None:
                     sr = sr.model_copy(update=s.settles)
+                said = encode_payment_response_header(sr)
+                if s.adds:
+                    said = base64.b64encode(
+                        json.dumps({**json.loads(base64.b64decode(said)), **s.adds}).encode()
+                    ).decode()
                 self.send_response(200 if sr.success else 402)
-                self.send_header("X-PAYMENT-RESPONSE" if v1 else "PAYMENT-RESPONSE", encode_payment_response_header(sr))
+                self.send_header("X-PAYMENT-RESPONSE" if v1 else "PAYMENT-RESPONSE", said)
                 self.send_header("Content-Length", str(len(s.body)))
                 self.end_headers()
                 self.wfile.write(s.body)

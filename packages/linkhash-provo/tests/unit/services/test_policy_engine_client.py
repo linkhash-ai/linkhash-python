@@ -24,12 +24,24 @@ from linkhash.provo.spec.tokens import intent_hash
 
 SIGNER = LocalSigner(bytes(range(32)))
 ME = "/v1/instances/me"
+CERTIFICATE_SECONDS, PAST_HALF = 60, 31  # past half of it, and within the clock difference the stand-in allows
 ENROL, CHALLENGE, RENEW, ROTATE = (
     ("POST", "/v1/enrol"),
     ("POST", "/v1/instances/challenge"),
     ("POST", "/v1/instances/token"),
     ("POST", "/v1/instances/rotate"),
 )
+
+
+class MovedClock:
+    """An instance's clock: the machine's, moved on by what a test lets pass. A certificate gets old without a wait
+    on a real one so short that a slow machine lets it lapse."""
+
+    def __init__(self):
+        self.ahead = 0
+
+    def __call__(self) -> float:
+        return time.time() + self.ahead
 
 
 @pytest.fixture
@@ -105,12 +117,15 @@ def test_an_instance_replaces_its_key_before_its_certificate_lapses(tmp_path):
     """A certificate with under half of it left (or a day, for a long one) is replaced on the next use: a new key,
     signed with both, and the old one is no instance any more. Catches an instance that runs until the engine stops
     knowing it."""
-    engine = PolicyEngine(certificate_seconds=2)
+    engine = PolicyEngine(certificate_seconds=CERTIFICATE_SECONDS)
     try:
-        instance = Instance(engine.url, key_file=tmp_path / "instance.json", enrollment_token=engine.token())
+        clock = MovedClock()
+        instance = Instance(
+            engine.url, key_file=tmp_path / "instance.json", enrollment_token=engine.token(), clock=clock
+        )
         enrolled_as = instance.fingerprint
         assert instance.request("GET", ME)[0] == 200 and instance.fingerprint == enrolled_as
-        time.sleep(1.1)
+        clock.ahead = PAST_HALF
         assert instance.request("GET", ME)[0] == 200
         assert instance.fingerprint != enrolled_as and engine.instances() == [instance.fingerprint]
         assert ROTATE in engine.received
@@ -123,7 +138,7 @@ def test_a_rotation_whose_answer_was_lost_is_finished_at_once_and_by_the_next_st
     """The engine made the rotation and the answer never arrived: the new key was kept in the file before the
     engine was asked, so the instance finds itself enrolled under it at once, and a start would too. Catches an
     instance locked out by a lost reply, with only a restart or a new enrolment token to save it."""
-    engine = PolicyEngine(certificate_seconds=2)
+    engine = PolicyEngine(certificate_seconds=CERTIFICATE_SECONDS)
     real, lost = http_sender(engine.url, 5), []
 
     def losing(method, path, body, headers):
@@ -135,9 +150,10 @@ def test_a_rotation_whose_answer_was_lost_is_finished_at_once_and_by_the_next_st
 
     try:
         key_file = tmp_path / "instance.json"
-        first = Instance(engine.url, key_file=key_file, enrollment_token=engine.token(), send=losing)
+        clock = MovedClock()
+        first = Instance(engine.url, key_file=key_file, enrollment_token=engine.token(), send=losing, clock=clock)
         assert first.request("GET", ME)[0] == 200
-        time.sleep(1.1)  # under half of its certificate left: replaced, and the answer lost
+        clock.ahead = PAST_HALF  # under half of its certificate left: replaced, and the answer lost
         assert first.request("GET", ME)[0] == 200 and lost == ["/v1/instances/rotate"]
         assert set(json.loads(key_file.read_text())) == {"seed"}  # the rotation is finished here, at once
         restarted = Instance(engine.url, key_file=key_file)  # no token: it has one use, and it's used
@@ -171,13 +187,14 @@ def test_an_instance_s_keys_can_be_held_by_a_store_of_its_own_and_rotate_there(t
     """Instance(keys=…): the store makes the key, keeps the next one through a rotation, and promotes it; the
     instance writes no file. Catches an instance that can only keep its key in a file, so a server's instance keys
     can't be held by its KMS."""
-    engine = PolicyEngine(certificate_seconds=2)  # half of it left a second in: it rotates on the next request
+    engine = PolicyEngine(certificate_seconds=CERTIFICATE_SECONDS)
     try:
         store = KeysHeldElsewhere("kms:instance-briefing-agent")
-        instance = Instance(engine.url, keys=store, enrollment_token=engine.token())
+        clock = MovedClock()
+        instance = Instance(engine.url, keys=store, enrollment_token=engine.token(), clock=clock)
         enrolled_as = instance.fingerprint
         assert instance.request("GET", ME)[0] == 200
-        time.sleep(1.1)
+        clock.ahead = PAST_HALF
         assert instance.request("GET", ME)[0] == 200
         assert instance.fingerprint != enrolled_as and engine.instances() == [instance.fingerprint]
         assert ROTATE in engine.received and not store.has_next() and not list(tmp_path.iterdir())
@@ -221,8 +238,8 @@ def shared_store() -> dict:
 
 def test_processes_that_share_a_store_number_their_requests_from_its_one_count(engine):
     """Two processes holding one instance's key (two copies of a service) number its requests from the store's count,
-    so the engine hears one holder. Catches each process counting from its own start, which the engine reads as the
-    key being held in two places."""
+    Catches each process counting from its own start, which the protocol
+    forbids."""
     shared = shared_store()
     one = Instance(engine.url, keys=SharedKeys(shared), enrollment_token=engine.token())
     two = Instance(engine.url, keys=SharedKeys(shared))
@@ -285,7 +302,7 @@ def test_a_jwt_that_names_a_policy_the_group_no_longer_has_is_renewed(engine, tm
 
 def test_requests_on_one_key_are_numbered_upward_whichever_object_sends_them(engine, tmp_path):
     """Two Instance objects on one key file, in one process, count as one: each request's number is higher than
-    the last. Catches a count kept per object, which the engine reads as the key being held in two places."""
+    the last. Catches a count kept per object, which the protocol forbids."""
     one = Instance(engine.url, key_file=tmp_path / "instance.json", enrollment_token=engine.token())
     one.request("GET", ME)
     two = Instance(engine.url, key_file=tmp_path / "instance.json")
@@ -419,7 +436,7 @@ def test_an_approval_comes_back_signed_by_the_engine_for_this_payment(engine, tm
         "dryRun": False,
         "action": {"rail": "x402", "intent": request.intent, "offer": request.offer},
     }
-    assert engine.approved == [(verdict.decision_id, "0.25", "USDC")]  # the engine counts what it approves
+    assert engine.approved == [(verdict.decision_id, "0.25", "USDC")]
 
 
 def test_a_refusal_and_an_ask_are_signed_too_and_a_quote_counts_nothing(engine, tmp_path):
@@ -496,3 +513,36 @@ def test_what_an_answer_says_beside_its_token_is_what_the_token_says(engine, tmp
     engine.relabelled = "acme/treasury"
     with pytest.raises(PolicyServiceError, match="the decision token's policyId isn't this action's"):
         asking.decide(asked_about())
+
+
+@pytest.mark.parametrize(
+    ("claim", "said"),
+    [
+        ("kind", {"kind": "allow"}),
+        ("policyMode", {"policyMode": "observe"}),
+        ("policyVer", {"policyVersion": "another"}),
+    ],
+)
+def test_a_refusal_relabelled_on_the_way_is_no_verdict(engine, tmp_path, claim, said):
+    """The engine refused the payment, and what is between it and the agent changed what the answer says beside its
+    token. Catches an "allow" taken for a payment the engine denied, or a refusal taken for one that only watches."""
+    real = http_sender(engine.url, 5)
+
+    def rewriting(method, path, body, headers):
+        status, answer = real(method, path, body, headers)
+        return status, ({**answer, **said} if path == "/v1/evaluate" and isinstance(answer, dict) else answer)
+
+    engine.refuse = "per_payment_cap"
+    instance = Instance(
+        engine.url, key_file=tmp_path / "instance.json", enrollment_token=engine.token(), send=rewriting
+    )
+    with pytest.raises(PolicyServiceError, match=f"the decision token's {claim} isn't this action's"):
+        RemoteEngine(instance, instrument="research-wallet").decide(asked_about())
+
+
+def test_a_verdict_whose_token_names_another_payment_is_no_verdict(engine, tmp_path):
+    """The engine signs the payment's own hash as intentHash, which a receipt is checked by. Catches an allow of one
+    payment written on the receipt of another."""
+    engine.names_payment = "sha256:" + "0" * 64
+    with pytest.raises(PolicyServiceError, match="the decision token's intentHash isn't this payment's"):
+        remote(engine, tmp_path).decide(asked_about())

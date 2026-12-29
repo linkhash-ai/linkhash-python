@@ -50,5 +50,6 @@ def test_a_chain_s_tier_may_only_go_up():
     assert verify(chain(None, ["anchored"], ["linked"], ["linked"]), [KEY.public_key()]).ok
     lowered = verify(chain(["linked"], ["anchored"]), [KEY.public_key()])
     assert not lowered.ok and "may only go up" in str(lowered.error) and lowered.broken_at == "rcpt_1"
+    assert not verify(chain(["anchored"], ["signed"]), [KEY.public_key()]).ok
     assert not verify(chain(["linked"], None), [KEY.public_key()]).ok  # none declared is signed: lower
     assert verify(chain(["linked"], ["linked", "witnessed"]), [KEY.public_key()]).ok  # witnessed is beside, not below

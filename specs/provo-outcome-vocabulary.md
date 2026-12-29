@@ -121,7 +121,7 @@ Eight values. Six are terminal (will not change); two are in progress. `status` 
 |---|---|---|---|
 | `settled` | yes | Value transferred; final per the rail's finality rules | `finalityClass`, `railReference`, `amountSettled` |
 | `failed` | yes | The rail or counterparty definitively refused | `error` |
-| `policy_blocked` | yes | Refused by policy before the rail was ever contacted (always `stage: validate`) | `decisionId` |
+| `policy_blocked` | yes | Refused by policy before the rail was ever contacted (always `stage: validate`) | `decisionId`, `error` |
 | `cancelled` | yes | Caller aborted before submission | — |
 | `escrowed` | yes | Value moved into escrow, held for a counterparty: a payment channel's deposit (§5.5) | `finalityClass`, `railReference`, `amountSettled` |
 | `released` | yes | Value back from escrow to the payer: what a payment channel didn't use (§5.5) | `finalityClass`, `railReference`, `amountSettled` |
@@ -132,14 +132,14 @@ Eight values. Six are terminal (will not change); two are in progress. `status` 
 
 | Reason | Who must act | Example |
 |---|---|---|
-| `human_approval` | a person in the payer's organization | policy returned "ask a human" |
+| `human_approval` | a person in the payer's organization | the payer's own policy returned "ask a human", before anything was signed |
 | `payer_action` | the payer (agent or user) | 3-D Secure challenge; fresh MPP/x402 challenge to be paid; mandate must be re-signed |
-| `counterparty` | the merchant / seller | price being negotiated; order awaiting confirmation |
+| `counterparty` | the merchant / seller | price being negotiated; order awaiting confirmation, or the merchant's approval |
 | `network` | nobody — time | transaction broadcast, confirmations accumulating; card `processing` |
 
 A `pending` outcome with `payer_action` carries `actionDescriptor` (what to do) and `expiresAt`. A `pending` with `network` carries `finalityClass: conditional` and the current confirmation evidence in `railDetail`.
 
-*In the library*: `pending` · `network` arises in one place, the one where a rail the library supports says a payment was sent and isn't confirmed yet: x402's facilitator answering a settle with `success: false`, `errorReason: settlement_pending` and the transaction it broadcast (x402's own word for "broadcast, but its receipt wasn't seen"; §10.1). Its receipt is at stage `submit`, `finalityClass: conditional`, the transaction its `railReference`, and the facilitator's `errorReason` in `railDetail`, the evidence it has; x402's `resolve()` reads the chain and settles or fails it. Nowhere else does a rail report that state to the payer: x402's other answers are final or unknown; MPP's server answers once it has settled, and its sessions' steps are §5.5's; the checkouts (UCP, ACP) report the business's own states (`complete_in_progress` is `pending` · `counterparty`, and a completed checkout is settled at the handler's finality, `conditional` among them when the caller says so, `ucp.attach(finality=…)`); a card's issuer reports an authorization or its capture, which is `pending` · `counterparty` until the merchant captures (§10.3's `requires_capture`), and has no `processing` state for the payer. A batch-settlement deposit named `settlement_pending` stays `settlement_unknown`: its channel's receipts are resolved from the escrow's events (§5.5). `payer_action` arises on the checkouts (3-D Secure, an escalation) and on MPP, for a fresh challenge to pay (§10.2): `actionDescriptor` `{"type": "challenge", "url": …, "challengeId": …}` and `expiresAt` from that challenge.
+*In the library*: `pending` · `network` arises in one place, the one where a rail the library supports says a payment was sent and isn't confirmed yet: x402's facilitator answering a settle with `success: false`, `errorReason: settlement_pending` and the transaction it broadcast (x402's own word for "broadcast, but its receipt wasn't seen"; §10.1). Its receipt is at stage `submit`, `finalityClass: conditional`, the transaction its `railReference`, and the facilitator's `errorReason` in `railDetail`, the evidence it has; x402's `resolve()` reads the chain and settles or fails it. Nowhere else does a rail report that state to the payer: x402's other answers are final or unknown; MPP's server answers once it has settled, and its sessions' steps are §5.5's; the checkouts (UCP, ACP) report the business's own states (`complete_in_progress`, and ACP's `pending_approval`, are `pending` · `counterparty`, and a completed checkout is settled at the handler's finality, `conditional` among them when the caller says so, `ucp.attach(finality=…)`); a card's issuer reports an authorization or its capture, which is `pending` · `counterparty` until the merchant captures (§10.3's `requires_capture`), and has no `processing` state for the payer. A batch-settlement deposit named `settlement_pending` stays `settlement_unknown`: its channel's receipts are resolved from the escrow's events (§5.5). `payer_action` arises on the checkouts (3-D Secure, an escalation) and on MPP, for a fresh challenge to pay (§10.2): `actionDescriptor` `{"type": "challenge", "url": …, "challengeId": …}` and `expiresAt` from that challenge.
 
 ### 5.2 Guarantees
 
@@ -279,9 +279,9 @@ received outcome
 
 ## 10. Mapping tables — how each rail's words translate
 
-Adapters **must** translate per these tables. If a rail value has no row here, the default is `failed` / `counterparty_rejected` with the native value in `railDetail`, and the gap must be filed against the registry. That default is for what a rail or counterparty says. The payer's own SDK refusing before anything is created, in words no row names, is `failed` · `validation_failed` · stage `validate`: nothing was sent, and nobody else refused.
+Adapters **must** translate per these tables. If a rail value has no row here, the default is `failed` / `counterparty_rejected` with the native value in `railDetail`, and the gap must be filed against the registry. That default is for what a rail or counterparty says. An error message on a checkout (UCP, ACP) that the adapter has no mapping for is `failed` · `validation_failed` · stage `validate`: the checkout wasn't completed. The payer's own SDK refusing before anything is created, in words no row names, is `failed` · `validation_failed` · stage `validate`: nothing was sent, and nobody else refused.
 
-One exception: a status the rail reports after the payment was sent (a checkout's status after complete, say) that the rail's own spec doesn't define. It can't say nothing moved, so its default is `settlement_unknown` · cause `rail_unavailable`, resolved by asking the rail again (§8.1: caution is the default).
+Another exception: a status the rail reports after the payment was sent (a checkout's status after complete, say) that the rail's own spec doesn't define. It can't say nothing moved, so its default is `settlement_unknown` · cause `rail_unavailable`, resolved by asking the rail again (§8.1: caution is the default).
 
 ### 10.1 x402
 
@@ -290,14 +290,14 @@ One exception: a status the rail reports after the payment was sent (a checkout'
 | Initial `402` with `PAYMENT-REQUIRED` | not an outcome — the normal start of the flow; the adapter proceeds to pay |
 | The payer's own x402 client refuses before signing (its built-in spend controls, or a payment policy registered on it) | `policy_blocked` · `policy_denied` · stage `validate` · the verdict records the control's decision (PRF §3.5); nothing was signed |
 | The payer's x402 client has no scheme for the offered network, or can't do the payment flow | `failed` · `unsupported_capability` · stage `validate` |
-| `402` returned **after** a payment payload was sent | `failed` · `price_exceeded` · stage `authorize` (§7.1) if the price it quotes now is over `maxMoney`, what was signed; else by the seller's error, as `/settle`'s reasons are read: a short balance `insufficient_funds`, an authorization run out `credential_expired` (stage `authorize`); otherwise `credential_invalid` · stage `validate` |
+| `402` returned **after** a payment payload was sent | `failed` · `price_exceeded` · stage `authorize` (§7.1) if the price it quotes now is over `maxMoney`, what was signed; else by the seller's error, as `/settle`'s reasons are read: a short balance `insufficient_funds`, an authorization run out `credential_expired`, a transaction whose simulation failed `insufficient_funds` when the payer's balance is known to be short, else `counterparty_rejected` (stage `authorize`); otherwise `credential_invalid` · stage `validate`, and always for a `batch-settlement` step |
 | `/verify` → `isValid: false` | `failed` · `credential_invalid` · stage `validate` (`invalidReason` → `railDetail`) |
 | `/verify` → `isValid: true` | internal transition to stage `authorize`; no outcome emitted |
 | `/settle` → `success: true` + `transaction` | `settled` · `finalityClass: irreversible` · `railReference: transaction` |
-| `/settle` → `success: false` (pre-broadcast, `errorReason` present) | `failed`, by `errorReason`: `insufficient_funds` or `counterparty_rejected` · stage `settle`; an authorization the facilitator found malformed, mis-signed or not valid yet `credential_invalid`, or run out `credential_expired` · stage `authorize`; the facilitator's own fault `rail_unavailable` · stage `authorize`. A reason that may mean the money moved (a used nonce, a duplicate settlement, a transaction named) is `settlement_unknown` (§7.4) |
+| `/settle` → `success: false` (pre-broadcast, `errorReason` present) | `failed`, by `errorReason`: `insufficient_funds` or `counterparty_rejected` · stage `settle`; a transaction whose simulation failed (the chain would refuse it) `insufficient_funds` when the payer's balance is known to be short, else `counterparty_rejected` · stage `authorize`; an authorization the facilitator found malformed, mis-signed or not valid yet `credential_invalid`, or run out `credential_expired` · stage `authorize`; the facilitator's own fault `rail_unavailable` · stage `authorize`. A reason that may mean the money moved (a used nonce, a duplicate settlement, a transaction named, a transaction of the facilitator's whose send timed out) is `settlement_unknown` (§7.4) |
 | `/settle` → `success: false` naming a `transaction` it broadcast, or with an `errorReason` saying this payment's authorization is already used or the facilitator already holds this transaction (`invalid_exact_evm_nonce_already_used`, `duplicate_settlement`) | `settlement_unknown` · cause `rail_unavailable` · stage `settle`: an earlier settle of it may have gone through; reconcile from the chain |
 | `/settle` → `success: false`, `errorReason: settlement_pending`, naming the `transaction` it broadcast (x402's word for sent and not yet confirmed) | `pending` · `network` · stage `submit` · `finalityClass: conditional` · `railReference: transaction` (§10.4's broadcast row, §5.1); reconcile from the chain. Naming no transaction, nothing says it was sent: `settlement_unknown` · cause `timeout` |
-| `/settle` timeout or unreachable **after** broadcast | `settlement_unknown` · cause `timeout` · `reconcileBy` set; reconcile by re-querying the facilitator — never by re-broadcasting |
+| no settlement reply **after** the payment was sent (`/settle` timed out or unreachable, or the seller's answer lost) | `settlement_unknown` · cause `rail_unavailable` · stage `submit` · `reconcileBy` set; reconcile from the chain — never by re-broadcasting |
 | authorization `validBefore` elapsed before settle | `failed` · `credential_expired` |
 | `batch-settlement` deposit (with its first voucher), `/settle` → `success: true` + `transaction` | `escrowed` · `railReference: transaction` · `amountSettled`: the deposit (§5.5); then the request, `pending` · `counterparty`, with its voucher |
 | `batch-settlement` voucher, taken by the seller (`success: true`, no transaction) | `pending` · `counterparty`, with its voucher (the channel and its running total): the receiver's to claim |
@@ -326,7 +326,7 @@ One exception: a status the rail reports after the payment was sent (a checkout'
 | session settlement (the escrow's `Settled` event, read from the chain) | `settled` · `amountSettled: deltaPaid`, resolving the requests up to its running total |
 | session close or withdraw (the escrow's `ChannelClosed`) | `settled` for what it paid the seller (`settledToPayee` less what earlier settlements paid), and `released` for `refundedToPayer` |
 | a session step whose reply is lost, or a `5xx` after it | `settlement_unknown`; resolved from the escrow's events |
-| session settlement with sub-cent forfeiture | `settled` with `amountSettled` = settled value; forfeited remainder recorded in `railDetail.forfeitedAmount` |
+| session settlement with sub-cent forfeiture | `settled` with `amountSettled` = settled value |
 
 ### 10.3 Cards (Stripe-style object model)
 
@@ -339,7 +339,8 @@ One exception: a status the rail reports after the payment was sent (a checkout'
 | `succeeded` | `settled` · `finalityClass: reversible_window` |
 | `card_declined` (generic) | `failed` · `counterparty_rejected` |
 | decline `insufficient_funds` | `failed` · `insufficient_funds` |
-| `canceled` | `cancelled` |
+| `canceled` with no charge made, or a checkout the payer canceled | `cancelled` |
+| a checkout (UCP, ACP) the business canceled: `canceled` in its answer to complete, or when it is asked again | `failed` · `counterparty_rejected` · stage `authorize` |
 | refund or dispute on a captured payment | not an outcome: outside the vocabulary (§5.3) |
 
 ### 10.4 Generic on-chain
@@ -353,7 +354,7 @@ One exception: a status the rail reports after the payment was sent (a checkout'
 
 ### 10.5 AP2 — out of scope, on purpose
 
-AP2 defines authorization *artifacts* (intent, cart, and payment mandates), not outcomes. A mandate is an input to stage `authorize`; a receipt names it in `intent.mandateRef` (PRF §3.7). AP2 contributes no terms to this vocabulary.
+AP2 defines authorization *artifacts* (checkout and payment mandates, open and closed), not outcomes. A mandate is an input to stage `authorize`; a receipt names it in `intent.mandateRef` (PRF §3.7). AP2 contributes no terms to this vocabulary.
 
 ## 11. The outcome object
 
@@ -379,7 +380,7 @@ AP2 defines authorization *artifacts* (intent, cart, and payment mandates), not 
   "railReference": "txHash | charge id | receipt reference | trace number",
   "amountSettled": { "amount": "12.40", "currency": "USD" },
 
-  "railDetail":    { /* informational only — programs must not branch on it */ }
+  "railDetail":    { /* informational only — programs must not branch on it, but for the exceptions in receipt format §3.1 */ }
 }
 ```
 
@@ -390,4 +391,4 @@ AP2 defines authorization *artifacts* (intent, cart, and payment mandates), not 
 - **The registry is public**: this document plus a canonical JSON file. Gaps found in the field (§10 default rule) must be filed, never silently absorbed.
 - **Conformance vectors**: each rail adapter ships test vectors (`rail event in → POV outcome out`). A `pov-conformance` runner validates any third-party adapter against the registry. The §10 tables are the reference vectors.
 
-*In the library*: the registry is [`pov-registry.json`](pov-registry.json), written from the library's own tables (`linkhash.provo.spec.pov_registry`; a project test keeps the two equal, and `provo pov-conformance --registry` prints it): every status (terminal or not), stage, finality class, pending reason and retry action (retryable or not), and every error code with its stages, `retryAction` and `retryable`, the one table (`spec/error_codes.py`) the builder writes and the verifier checks every `failed` and `policy_blocked` outcome against. The reference vectors are [`pov-vectors/`](pov-vectors/), one file per rail (`x402`, `mpp`, `cards`, `ucp`, `acp`), each `{"rail", "pov", "mapping", "vectors": [{"name", "row", "event", "expected"}]}`: a rail event in, the fields of the POV outcome it must map to out, by the §10 row it names, as far as §10 covers the rail and the library's adapter implements it (§10 has no UCP or ACP table: their checkouts follow §10.3's rows, paid with a card handler; a card's events are Stripe Issuing's authorizations, since the card rail holds the card). The runner is `provo pov-conformance MODULE:FUNCTION VECTORS.json…` (or `python -m linkhash.provo.conformance`): it loads the adapter's mapping by import path, a function from one event to its outcome (a POV object, or the library's `Outcome`), and checks each outcome is one POV allows (by the registry) and holds what its vector expects. Each of the library's rails has its own, `pov_outcome` (e.g. `linkhash.provo.rails.x402:pov_outcome`), the same functions its receipts are made with; a test runs it against every file.
+*In the library*: the registry is [`pov-registry.json`](pov-registry.json), written from the library's own tables (`linkhash.provo.spec.pov_registry`; the two are kept equal, and `provo pov-conformance --registry` prints it): every status (terminal or not), stage, finality class, pending reason and retry action (retryable or not), and every error code with its stages, `retryAction` and `retryable`, the one table (`spec/error_codes.py`) the builder writes and the verifier checks every `failed` and `policy_blocked` outcome against. The reference vectors are [`pov-vectors/`](pov-vectors/), one file per rail (`x402`, `mpp`, `cards`, `ucp`, `acp`), each `{"rail", "pov", "mapping", "vectors": [{"name", "row", "event", "expected"}]}`: a rail event in, the fields of the POV outcome it must map to out, by the §10 row it names, as far as §10 covers the rail and the library's adapter implements it (§10 has no UCP or ACP table: their checkouts follow §10.3's rows, paid with a card handler; a card's events are Stripe Issuing's authorizations, since the card rail holds the card). The runner is `provo pov-conformance MODULE:FUNCTION VECTORS.json…` (or `python -m linkhash.provo.conformance`): it loads the adapter's mapping by import path, a function from one event to its outcome (a POV object, or the library's `Outcome`), and checks each outcome is one POV allows (by the registry) and holds what its vector expects. Each of the library's rails has its own, `pov_outcome` (e.g. `linkhash.provo.rails.x402:pov_outcome`), the same functions its receipts are made with; a test runs it against every file.

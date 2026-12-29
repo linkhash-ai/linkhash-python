@@ -4,7 +4,7 @@ the same functions x402's receipts use. `provo pov-conformance` checks them.
 
 from __future__ import annotations
 
-from ..._adapters._conformance import as_carried
+from ..._internal._conformance import as_carried
 from ...spec._ids import new_decision_id
 from ...spec.outcome import ErrorCode, Outcome, Stage
 from ._outcome import asked_again, no_reply, sdk_refusal, settle_answer

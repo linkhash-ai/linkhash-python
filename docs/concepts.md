@@ -16,13 +16,13 @@ Use them directly for a flow that `pay()` doesn't make, or to see exactly what i
 Here is one payment on x402, step by step:
 
 1. Your agent asks a seller for something. The seller answers **402 Payment Required**, with its price. That price is the **offer**.
-2. Your x402 client checks the price against its **spend controls**. If a **policy** decides the payment, Provo checks the price against it too ([Your own limits](limits.md)). Then the client signs a payment with your **payer key**. Provo never sees that key.
+2. Your x402 client checks the price against its **spend controls**. If a **policy** decides the payment, Provo checks the price against it too ([Your own limits](limits.md)). Then the client signs a payment with your **payer key**. With a client you attach yourself, a signer of yours or a vault, Provo never sees that key. When `provo.setup()`'s config names the key, Provo reads it, holds it in your process's memory and signs with it.
 3. The seller hands the signed payment to a **facilitator**, a service that settles it on-chain. The seller then sends you the result, with what you bought.
 4. Provo has watched each step through the SDK's hooks. It writes what happened as a **receipt**. The receipt says what you asked for, what the seller offered, what the spend controls and your policies decided, and the **outcome**.
 5. Provo signs the receipt with your **receipt key**. It links the receipt to your previous one by that receipt's hash. The receipt key is separate from the payer key.
 6. Anyone with the receipt key's public half can **verify** the chain. That checks every signature and every link, with nothing missing in between.
 
-The other rails follow the same pattern. The rail's own SDK pays, and Provo writes the receipt.
+The other rails follow the same pattern. The rail's own SDK pays, and Provo writes the receipt. ACP has no SDK, so its calls go through your HTTP client, and a card is charged by the merchant.
 
 ## Words this guide uses
 
@@ -40,8 +40,8 @@ The other rails follow the same pattern. The rail's own SDK pays, and Provo writ
 | **Facilitator** | x402's settlement service. It checks the signed payment and puts it on-chain. The public one, at x402.org, pays the gas on testnets |
 | **Spend controls** | Your x402 client's own limits. By default they allow $1 per payment, and only tokens the client knows. Their decision is one of the decisions in the receipt's `verdict` |
 | **Policy** | Your own limits on every rail, made with `policy()`. You give it where the rails are set up or attached, as `setup(policy=…)` or `attach(policy=…)`, and it decides every payment made through them ([Your own limits](limits.md)). Its decisions are in the receipt's `verdict`, each with a **decision token**, a signed statement of the decision. A local policy adds a token when it allows. A policy engine adds one to every decision |
-| **Receipt key, payer key** | The receipt key signs receipts. It is an Ed25519 key made from 32 random bytes, which you keep. The payer key pays. It is your wallet's key, and only the x402 SDK holds it |
-| **`railDetail`** | A rail's own fields on a receipt, such as network, payer and nonce. Only that rail's checks read them |
+| **Receipt key, payer key** | The receipt key signs receipts. It is an Ed25519 key made from 32 random bytes, which you keep. The payer key pays. It is your wallet's key, held by the signer you give the rail's SDK. That is one Provo makes when `setup()`'s config names the key, else your own or a vault's |
+| **`railDetail`** | A rail's own fields on a receipt, such as network, payer and nonce. That rail's checks read them, and a few fields link receipts together ([receipt format](../specs/provo-receipt-format.md) §3.1) |
 | **Mandate** | The user's signed limits for the agent, in AP2, the Agent Payments Protocol. A mandate decides the UCP checkouts that carry it, in its currency, after your policy ([AP2 mandates](mandates.md)) |
 | **Anchor, publication, tier, identity** | What is kept beside the receipts, and what each proves. See [The taxonomy](taxonomy.md#the-words-in-one-place) |
 
@@ -69,7 +69,7 @@ The table lists each rule, what to do, and what catches a slip afterward. `verif
 
 Every payment attempt gets a receipt. That includes one that settled, one that failed, one refused before signing, and one whose reply was lost. A refusal can come from your policy or from your x402 client's spend controls.
 
-There are two exceptions: a request the seller didn't charge for, and a seller that couldn't be reached when first asked. Nothing was asked to be paid, so `p.receipt` is `None`. `p.error` says what ended the request, and `p.raise_for_status()` raises it.
+Where nothing was asked to be paid, there is no receipt. That is a request the seller didn't charge for, or a seller that couldn't be reached when first asked: `p.receipt` is `None`. When the seller couldn't be reached, `p.error` says why, and `p.raise_for_status()` raises it. When it asked for no payment, `p.error` is `None`, and nothing is raised.
 
 The receipt below, and the outcome tables after it, are x402's. Every rail's receipt has the same fields, and each rail's page maps its own outcomes ([the rails](rails/README.md)).
 
@@ -174,7 +174,7 @@ The URL was changed to the docs' example, and the receipt was hashed and signed 
 
 More on the larger fields:
 
-- **`intent`** holds the URL you requested and the most you authorized, `maxMoney`, which is the signed amount.
+- **`intent`** holds the URL you requested and the most the payment could charge, `maxMoney`. That is the signed amount, or the amount your policy refused.
   - `mandateRef` is `ap2:<open mandate>:<closed mandate>` when the user's AP2 mandate decided the payment ([AP2 mandates](mandates.md)). Otherwise it is what you passed as `mandate_ref`, or `null`.
   - `mandate` is then the mandate itself, as signed for this payment, so the receipt checks itself ([What to check, and what Provo can't](mandates.md#what-to-check-and-what-provo-cant)). It is `null` when there is none, or when `setup(personal=…)` keeps it beside the receipt ([Where the mandate goes](mandates.md#where-the-mandate-goes)).
   - `purposeHash` is what you said the payment is for, hashed ([The purpose, hashed](#the-purpose-hashed)). It is `null` when you said nothing. When the config's `receipts.purpose` is `"raw"`, `purpose` is there too, as written.
@@ -186,11 +186,11 @@ More on the larger fields:
   - A receipt that would be over 64 KiB carries `{"omitted": "receipt_size_limit", "sha256": …, "bytes": …}` here instead, the hash and size of the detail.
   - `p.receipt.full_rail_detail` then holds the detail in full. Keep it beside the receipt to show it later.
 
-Every field is always present, and so is every key of the objects in it: `agent`, `intent`, `offer`, `attempt`, `outcome`, `timestamps` and each amount. A field is `null` when there's nothing to say. `verify` refuses a receipt with a field missing ([PRF §3.1](../specs/provo-receipt-format.md)).
+Every field PRF requires is always present, and so is every key it requires of the objects in it: `agent`, `intent`, `offer`, `attempt`, `outcome`, `timestamps` and each amount. Such a field is `null` when there's nothing to say, and `verify` refuses a receipt with one missing ([PRF §3.1](../specs/provo-receipt-format.md)). Other keys are there only when they apply: `outcome` always has `status`, `stage` and `finalityClass`, but `error`, `pendingReason`, `expiresAt` and `reconcileBy` only when there is one. `assurance` is optional in PRF, and Provo always writes it.
 
 A payment that didn't settle has the same fields, filled as far as it got:
 
-- A refusal before signing has `verdict` `deny`, no `amountSettled` or `railReference`, and `railSubmittedAt` `null`, since nothing was sent.
+- A payment stopped before signing has no `amountSettled` or `railReference`, and `railSubmittedAt` `null`, since nothing was sent. Its `verdict` says what your policy decided: `deny` when it refused, `ask` when a person must approve. It may be `null` when no policy was asked, as for a price above the quote. When a policy couldn't answer, `error.code` is `policy_unavailable`, and the verdict holds no decision of that policy's.
 - A lost reply has its offer and verdict, but no `amountSettled` or `railReference`.
 
 ### The purpose, hashed
@@ -201,8 +201,8 @@ A plain hash of a short purpose can be guessed, though. So keep personal data ou
 
 - **Salted, with `provo.setup(config, policy=…, personal=provo.SaltedPersonal())`.** Each payment has a salt of its own, which only your receipt key can make: its Ed25519 signature over the text `linkhash purpose salt/2`, a line break, and the payment's idempotency key. The same payment always gets the same salt, so nothing is stored.
   - The hash is `"sha256:" + hex(HMAC-SHA256(salt, purpose))`.
-  - Each receipt's `beside`, read as `p.receipt.beside`, holds the purpose and its payment's salt. It is outside the receipt and its hash. Keep it to prove the purpose later.
-  - Whoever checks first confirms the salt is your key's signature for that payment, with `linkhash.provo.spec.personal_salted.salt_holds(salt, public_key, idempotency_key)`, the idempotency key read from the receipt. Then they hash again, with `SaltedPersonal().hash(purpose, salt=salt)`.
+  - Each receipt's `beside`, read as `p.receipt.beside`, holds the purpose and its payment's salt, in hex. It is outside the receipt and its hash. Keep it to prove the purpose later.
+  - Whoever checks first confirms the salt is your key's signature for that payment, with `linkhash.provo.spec.personal_salted.salt_holds(bytes.fromhex(salt), public_key, idempotency_key)`, the idempotency key read from the receipt. Then they hash again, with `SaltedPersonal().hash(purpose, salt=bytes.fromhex(salt))`.
   - Showing one payment's salt shows nothing about another's: its purpose can't be tested against that salt, and two payments with the same purpose have different hashes.
 - **Your own object, as `personal=`.** It has `kept(kind, value, signer, *, idempotency_key)`, which returns the receipt's fields for the value and what to keep beside it, or `None`. For a purpose, the fields are the intent's, with `purposeHash`. It is asked about a user's AP2 mandate too, with kind `"mandate"` ([Where the mandate goes](mandates.md#where-the-mandate-goes)).
 - **As written, with the config's `receipts.purpose` set to `"raw"`.** The purpose is written as `intent.purpose`, beside the hash, for anyone who reads the receipt. `setup()` logs a warning when this is set.

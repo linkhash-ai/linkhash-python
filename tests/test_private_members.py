@@ -17,8 +17,8 @@ SOURCES = [ROOT / "packages" / p / "src" for p in ("linkhash", "linkhash-provo",
 ALLOWED = {
     # requests and httpx fill a response's body once it is read; Provo reads it itself, up to a limit, and fills it
     # as they would (a new httpx.Response would decode a compressed body a second time)
-    ("linkhash/provo/_adapters/_reading.py", "response", "_content"),
-    ("linkhash/provo/_adapters/_reading.py", "response", "_content_consumed"),
+    ("linkhash/provo/_internal/_reading.py", "response", "_content"),
+    ("linkhash/provo/_internal/_reading.py", "response", "_content_consumed"),
 }
 # the standard library's own public names that start with an underscore: a named tuple's
 PUBLIC = {"_replace", "_asdict", "_fields", "_make", "_field_defaults"}

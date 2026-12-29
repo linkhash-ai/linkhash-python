@@ -5,9 +5,11 @@ answer, hanging up partway through an answer, answering too late, closing each c
 answering what isn't JSON, sending the request elsewhere (a redirect, to its own /elsewhere), answering far more
 than any service of ours would (LARGE: large_bytes of JSON), answering a byte at a time, each in less than a
 request's timeout but all of them in more (DRIP: drip_seconds between bytes, its status line and headers too), and
-answering JSON nested far deeper than any answer is (DEEP). Each request's Authorization header is kept too."""
+answering JSON nested far deeper than any answer is (DEEP). Each request's Authorization header is kept too.
+certificate: a PEM file with its certificate and key, to serve https with (its url is then https://localhost)."""
 
 import json
+import ssl
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,6 +37,7 @@ class HttpService:
         status: int = 200,
         large_bytes: int = 5 * 1024 * 1024,
         drip_seconds: float = 0.2,
+        certificate: str | None = None,
     ):
         self.connections = 0  # opened to it
         self.closed = 0  # of those, the ones that have ended
@@ -58,6 +61,13 @@ class HttpService:
         self.server = _Server(("127.0.0.1", 0), Handler)
         self.port = self.server.server_address[1]
         self.url = f"http://127.0.0.1:{self.port}"
+        if certificate is not None:
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.load_cert_chain(certificate)
+            # the handshake waits for the first read, on the connection's own thread: a client that ends it, or that
+            # speaks no TLS at all, stops nothing else
+            self.server.socket = tls.wrap_socket(self.server.socket, server_side=True, do_handshake_on_connect=False)
+            self.url = f"https://localhost:{self.port}"
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     def then(self, *ways: str) -> None:

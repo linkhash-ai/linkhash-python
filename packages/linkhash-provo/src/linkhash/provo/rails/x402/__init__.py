@@ -12,7 +12,7 @@ imported only when `attach()` runs.
     last_hash = p.receipt.receipt_hash
 """
 
-from ..._adapters.block._payment import Payment, payment
+from ..._internal.block._payment import Payment, payment
 from ._attach import attach
 from ._channel import resolve_channel
 from ._checks import X402Checks

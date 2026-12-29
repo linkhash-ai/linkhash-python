@@ -8,12 +8,12 @@ from typing import TYPE_CHECKING, Any
 
 from linkhash.core.canonical import canonicalize
 
-from ..._adapters._install import pip
-from ..._adapters.block._deciding import adeciding, deciding
-from ..._adapters.block._errors import MandateViolation
-from ..._adapters.block._receipts import fiat
-from ..._adapters.block._refusing import refusal
-from ..._adapters.block._state import claim, current
+from ..._internal._install import pip
+from ..._internal.block._deciding import adeciding, deciding
+from ..._internal.block._errors import MandateViolation
+from ..._internal.block._receipts import fiat
+from ..._internal.block._refusing import refusal
+from ..._internal.block._state import claim, current
 from ._common import ATTACHMENT, RAIL, MerchantAuthorizationInvalid, _b64url, _payee, _total, _unb64url
 
 if TYPE_CHECKING:
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
     import httpx
 
-    from ..._adapters.picking._marks import McpSession
+    from ..._internal.picking._marks import McpSession
 
 # A business's public keys: its profile's keys[] (a list of JWK dicts), one JWK, or {kid: JWK}
 type BusinessKeys = list[dict] | dict

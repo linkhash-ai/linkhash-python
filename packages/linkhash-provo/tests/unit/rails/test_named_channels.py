@@ -2,7 +2,8 @@
 or
 an MPP session, and its id pays through it again from another Rails that shares nothing with the first but the store
 of channels (as another process, or another node of a cluster, would), by voucher alone, while it is open and holds
-enough. Past what its deposit set aside, or once closed, a payment through it is refused before anything is signed.
+enough. Past what its deposit set aside, or once closed, a payment through it is refused before anything is signed. A
+seller that names another channel, claims more than it was signed for, or refuses to close gets nothing more by it.
 Offline: the stand-in sellers and chains."""
 
 import asyncio
@@ -187,6 +188,21 @@ def mpp_rails(store, node):
     )
 
 
+def test_a_new_mpp_session_opens_on_the_chain_the_seller_takes(mpp_seller):
+    """Two Tempo chains set up, and the seller on the second. Catches a session opened on the config's first chain."""
+    node, seller = mpp_seller
+    main = {"payer_key": {"env": "TEMPO_PAYER"}, "token_address": PATH_USD, "session": {"max_deposit": "0.1"}}
+    methods = [{**main, "chain_id": 4217, "rpc_url": node.url}, {**main, "chain_id": CHAIN, "rpc_url": node.url}]
+    rails = provo.setup(
+        {"agent": {"name": "route-agent"}, "mpp": {"tempo": methods}},
+        policy=NO_POLICY,
+        signer=SIGNER,
+        channels=Strings(),
+    )
+    p = provo.pay(seller.url, rails=rails, channel="new", idempotency_key="k-0", prev_hash=None)
+    assert p.ok and p.channel and d(p.receipt)["offer"]["network"] == f"tempo:{CHAIN}"
+
+
 def test_an_mpp_session_is_continued_by_its_id_from_another_rails_until_closed_or_spent(mpp_seller):
     node, seller = mpp_seller
     store = Strings()
@@ -248,3 +264,87 @@ def test_a_closed_mpp_session_pays_nothing_more(mpp_seller):
     config = mpp.MPPConfig(rpc={CHAIN: node.url})
     back = mpp.resolve_session(saved, prev_hash=head(saved), signer=SIGNER, config=config)
     assert steps(back, "sessionAction") == [("settled", "close", "0.02"), ("released", "close", "0.03")]
+
+
+def test_a_channel_whose_seller_now_names_another_receiver_signs_nothing(x402_seller, mpp_seller):
+    """The seller's terms changed whom they pay, so they name another channel: refused, with nothing signed. Catches a
+    voucher signed for, or a deposit made to, a receiver the channel wasn't opened with."""
+    _, batch = x402_seller
+    node, session = mpp_seller
+    store = Strings()
+    x, m = x402_rails(store), mpp_rails(store, node)
+    opened = provo.pay(batch.url, rails=x, channel="new", idempotency_key="k-0", prev_hash=None)
+    batch.receiver = "0x" + "22" * 20
+    with pytest.raises(ChannelRefused, match="another channel") as refused:
+        provo.pay(batch.url, rails=x, channel=opened.channel, idempotency_key="k-1", prev_hash=None)
+    assert d(present(refused.value.payment).receipt)["outcome"]["status"] == "failed"
+    assert {c: b["charged"] for c, b in batch.channels.items()} == {opened.channel: 10000}
+    opened = provo.pay(session.url, rails=m, channel="new", idempotency_key="m-0", prev_hash=None)
+    session.recipient = "0x" + "11" * 20
+    with pytest.raises(ChannelRefused, match="another channel") as refused:
+        provo.pay(session.url, rails=m, channel=opened.channel, idempotency_key="m-1", prev_hash=None)
+    assert d(present(refused.value.payment).receipt)["outcome"]["status"] == "failed"
+    assert session.served == 1 and session.channels[opened.channel]["accepted"] == 10000
+
+
+@pytest.mark.parametrize(("claimed", "signed"), [(50000, 10000), (4000, 4000)], ids=["more", "less"])
+def test_an_mpp_session_closes_at_no_more_than_it_signed_for(mpp_seller, claimed, signed):
+    """The seller's challenge says what it accepted: a close is signed for that when it's less than the payer signed
+    for, and never for more. Catches a seller that takes the whole deposit by claiming it."""
+    node, seller = mpp_seller
+    rails = mpp_rails(Strings(), node)
+    opened = provo.pay(seller.url, rails=rails, channel="new", idempotency_key="m-0", prev_hash=None)  # 10000 of 50000
+    seller.claims = claimed
+    rails.close_channel(present(opened.channel))
+    assert seller.closes == [signed]
+
+
+def test_a_channel_its_seller_won_t_close_stays_open(x402_seller, mpp_seller):
+    """A close the seller refuses is an error, and the channel can still be paid through and closed later. Catches it
+    kept as closed, its deposit still in escrow and nothing left to ask for it with."""
+    _, batch = x402_seller
+    node, session = mpp_seller
+    store = Strings()
+    x, m = x402_rails(store), mpp_rails(store, node)
+    opened = provo.pay(batch.url, rails=x, channel="new", idempotency_key="k-0", prev_hash=None)
+    batch.mode = "refuse"
+    with pytest.raises(RuntimeError):
+        x.close_channel(present(opened.channel))
+    batch.mode = "ok"
+    assert provo.pay(batch.url, rails=x, channel=opened.channel, idempotency_key="k-1", prev_hash=None).ok
+    x.close_channel(present(opened.channel))
+    opened = provo.pay(session.url, rails=m, channel="new", idempotency_key="m-0", prev_hash=None)
+    session.closes_with = 500
+    with pytest.raises(RuntimeError, match="the seller answered 500"):
+        m.close_channel(present(opened.channel))
+    session.closes_with = 204
+    assert provo.pay(session.url, rails=m, channel=opened.channel, idempotency_key="m-1", prev_hash=None).ok
+    m.close_channel(present(opened.channel))
+    assert session.channels[opened.channel]["settled"] == 20000
+
+
+@pytest.mark.parametrize("rail", ["x402", "mpp"])
+def test_a_channel_closed_while_a_payment_waited_for_it_pays_nothing(x402_seller, mpp_seller, rail):
+    """Another process holds the channel and closes it while this payment waits: once it has the channel, the payment
+    reads it again and is refused. Catches one that goes by what it read before it waited."""
+    node, seller = x402_seller if rail == "x402" else mpp_seller
+
+    def rails(store):
+        return x402_rails(store) if rail == "x402" else mpp_rails(store, node)
+
+    class ClosedMeanwhile(Strings):
+        closing = False
+
+        def holding(self, channel_id):  # what a payment waits on: the other process closes the channel first
+            if self.closing:
+                self.closing = False
+                rails(self).close_channel(channel_id)
+            return super().holding(channel_id)
+
+    store = ClosedMeanwhile()
+    opened = provo.pay(seller.url, rails=rails(store), channel="new", idempotency_key="k-0", prev_hash=None)
+    store.closing = True
+    with pytest.raises(ChannelRefused, match="is closed"):
+        provo.pay(seller.url, rails=rails(store), channel=opened.channel, idempotency_key="k-1", prev_hash=None)
+    channel = seller.channels[present(opened.channel)]
+    assert channel["charged" if rail == "x402" else "accepted"] == 10000

@@ -3,6 +3,7 @@ countersignature on its decision, and, once settled, its settled countersignatur
 outside the receipt's hash. A vault that finds the rail shows otherwise has the receipt marked; one that can't tell yet,
 or can't be reached, leaves nothing and never fails the payment, and countersign() asks it again later."""
 
+import contextlib
 from datetime import datetime, timedelta
 
 import pytest
@@ -12,10 +13,12 @@ pytest.importorskip("eth_account", reason="install with: uv run --group x402 ...
 from linkhash.core import record_hash
 from linkhash.core.vault import check_countersignature
 from support.policy_engine_stand_in import PolicyEngine
+from support.values import present
 from support.vault_stand_in import StandInVault
 
 from linkhash import provo
 from linkhash.provo import LocalSigner, policy, vault, verify
+from linkhash.provo.rails import x402
 from linkhash.provo.spec.countersignatures import issued_at
 from linkhash.provo.spec.tokens import intent_hash
 
@@ -239,22 +242,80 @@ def test_a_settled_mpp_payment_is_sent_to_be_countersigned_by_its_method(paying,
     assert [c["statement"]["type"] for c in countersigned["countersignatures"]] == ["vault.settled"]
 
 
+def unanswered(r: dict, **changed) -> dict:
+    """The receipt as it was before any vault answered it, with some members changed."""
+    return {**{k: v for k, v in r.items() if k != "countersignatures"}, **changed}
+
+
+@pytest.mark.parametrize("status", ["failed", "pending", "settlement_unknown", "escrowed"])
+def test_a_receipt_that_isn_t_settled_is_never_put_to_the_vault(paying, stand_in, status):
+    """Catches a vault's word that a payment settled asked for, and kept, on a receipt that says it didn't."""
+    pay, keys = paying
+    r = unanswered(pay(), outcome={"status": status})
+    asked = len(stand_in.countersign)
+    assert keys.countersign(r) == r and len(stand_in.countersign) == asked
+
+
+def test_a_second_vault_s_countersignature_is_kept_beside_the_first_s(paying, stand_in):
+    """Catches one vault's word on a receipt lost when another's is added."""
+    pay, _ = paying
+    r = pay()
+    other = StandInVault(vault_id="vault-2")
+    try:
+        both = vault(policy=pay.limits, countersign_url=other.url).countersign(r)
+        assert [c["statement"]["by"] for c in both["countersignatures"]] == ["vault-1", "vault-2"]
+        for c, key in zip(both["countersignatures"], (stand_in.public_key, other.public_key), strict=True):
+            assert check_countersignature(c, key, receipt_hash=r["receiptHash"]) is None
+    finally:
+        other.close()
+
+
+@pytest.mark.parametrize("changed", [{"kind": "deny"}, {"kind": "ask"}, {"policyMode": "observe"}])
+def test_only_the_engine_s_enforced_allow_is_an_approval_to_countersign_under(paying, stand_in, changed):
+    """Catches a refusal's token, an ask's, or one of a policy that only watches put to the vault as an approval."""
+    pay, keys = paying
+    r = pay()
+    decisions = [{**d, **changed} for d in r["verdict"]["decisions"]]
+    r = unanswered(r, verdict={**r["verdict"], "decisions": decisions})
+    asked = len(stand_in.countersign)
+    assert keys.countersign(r) == r and len(stand_in.countersign) == asked
+
+
+def test_a_receipt_with_no_approval_of_its_own_is_countersigned_under_the_one_it_resolves(paying, stand_in):
+    """As resolve() writes one: the vault is sent the receipt that carries the approval beside it. Catches the vault
+    left to countersign a payment it can't tell was approved."""
+    pay, keys = paying
+    first = pay()
+    later = unanswered(first, receiptId="rcpt_resolved", verdict=None)
+    assert keys.countersign(later) == later  # nothing says it was approved
+    found = keys.countersign(later, resolves=first)
+    asked = stand_in.countersign[-1]
+    assert asked["token"] == first["verdict"]["decisions"][-1]["decisionToken"]
+    assert asked["receipt"] == later and asked["resolves"] == unanswered(first)
+    assert [c["statement"]["type"] for c in found["countersignatures"]] == ["vault.settled"]
+
+
 OWN_KEY = "0x" + "4c" * 32
 
 
 @pytest.fixture
-def own_key(engine, stand_in, seller, tmp_path, monkeypatch):
-    """pay(**vault_options): one payment by an agent that keeps its own key, checked by the stand-in vault."""
-    (tmp_path / "keys").mkdir()
-    (tmp_path / "keys" / "agent.seed").write_text(SEED.hex() + "\n")
-    (tmp_path / "keys" / "evm.key").write_text(OWN_KEY + "\n")
-    monkeypatch.chdir(tmp_path)
-    limits = policy(
+def limits(engine, tmp_path):
+    """The engine's policy, for an agent that keeps its own key."""
+    return policy(
         url=engine.url,
         enrollment_token=engine.token(),
         instance_key=tmp_path / "instance.json",
         instrument="research-wallet",
     )
+
+
+@pytest.fixture
+def own_key(limits, stand_in, seller, tmp_path, monkeypatch):
+    """pay(**vault_options): one payment by an agent that keeps its own key, checked by the stand-in vault."""
+    (tmp_path / "keys").mkdir()
+    (tmp_path / "keys" / "agent.seed").write_text(SEED.hex() + "\n")
+    (tmp_path / "keys" / "evm.key").write_text(OWN_KEY + "\n")
+    monkeypatch.chdir(tmp_path)
     config = {
         "agent": {"name": "a", "receipt_signing_key": "keys/agent.seed"},
         "x402": {"networks": [{"network": NET, "payer_key": "keys/evm.key"}]},  # the agent's own key, in its config
@@ -288,16 +349,42 @@ def test_a_payment_the_vault_won_t_countersign_isn_t_sent(own_key, stand_in, sel
     p = own_key()
     assert p.receipt is not None and p.receipt.status != "settled"
     assert "vault didn't countersign" in p.receipt.to_dict()["outcome"]["error"]["message"]
+    assert seller.paid == 0
 
 
-def test_paying_while_the_vault_is_down_is_a_setting_with_a_warning(own_key, stand_in, caplog):
+def test_on_the_sdk_s_own_sync_client_a_payment_is_held_to_the_same_check(limits, stand_in, seller):
+    """x402.attach() on an x402ClientSync, with a vault: its receipt would say "not sent" either way. Catches a payment
+    the vault refused sent to the seller all the same."""
+    from eth_account import Account
+    from x402 import x402ClientSync
+    from x402.mechanisms.evm.exact import register_exact_evm_client
+    from x402.mechanisms.evm.signers import EthAccountSigner
+
+    account = Account.from_key(OWN_KEY)
+    client = x402ClientSync()
+    register_exact_evm_client(client, EthAccountSigner(account))
+    keys = vault(policy=limits, countersign_url=stand_in.url)
+    session = x402.attach(LocalSigner(SEED), client, policy=limits, vault=keys)
+
+    def pay(key: str) -> provo.Payment:
+        with provo.payment(agent_name="a", idempotency_key=key, prev_hash=None) as p, contextlib.suppress(Exception):
+            session.get(seller.url)
+        return p
+
+    refused = present(pay("k-1").receipt).to_dict()  # the vault doesn't know the key that signed it
+    assert refused["outcome"]["status"] == "failed" and seller.paid == 0 and len(stand_in.checked) == 1
+    stand_in.own.add(account.address)
+    assert present(pay("k-2").receipt).status == "settled" and seller.paid == 1
+
+
+def test_paying_while_the_vault_is_down_is_a_setting_with_a_warning(own_key, stand_in, seller, caplog):
     """Off by default, nothing is sent; on, the payment goes and its decision says the vault was unreachable."""
     from eth_account import Account
 
     stand_in.own.add(Account.from_key(OWN_KEY).address)
     stand_in.checks = "down"
     refused = own_key("k-1")
-    assert refused.receipt is not None and refused.receipt.status != "settled"
+    assert refused.receipt is not None and refused.receipt.status != "settled" and seller.paid == 0
     p = own_key("k-2", pay_when_unreachable=True)
     assert p.receipt is not None and p.receipt.status == "settled"
     mark = p.receipt.to_dict()["verdict"]["decisions"][-1]["vaultCountersignature"]
@@ -323,7 +410,8 @@ def test_a_signer_the_vault_didn_t_give_pays_nothing_through_a_client_set_up_wit
     p = provo.pay(seller.url, rails=rails, idempotency_key="k-x", prev_hash=None)
     assert p.receipt is not None and p.receipt.status == "failed"
     assert "vault didn't countersign" in p.receipt.to_dict()["outcome"]["error"]["message"]
-    assert len(stand_in.checked) == 1 and stand_in.authorized == []  # checked once signed; nothing was sent
+    assert len(stand_in.checked) == 1 and stand_in.authorized == []  # checked once signed
+    assert seller.paid == 0
 
 
 def test_a_vault_countersigns_only_beside_the_engine_s_policy():

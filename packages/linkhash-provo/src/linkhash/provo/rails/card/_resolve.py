@@ -6,11 +6,11 @@ from typing import TYPE_CHECKING
 
 from linkhash.core.times import parse_rfc3339
 
-from ..._adapters._policy import NO_POLICY
-from ..._adapters.block._receipts import check_own_receipt, resolving_receipt
+from ..._internal._policy import NO_POLICY
+from ..._internal.block._receipts import check_own_receipt, resolving_receipt
 from ...spec.receipt import Receipt, allowed_detail, as_dict
 from ._cards import Cards
-from ._common import RAIL, RAIL_DETAIL_KEYS, log
+from ._common import ID_LISTS, RAIL, RAIL_DETAIL_KEYS, charges_named, log
 from ._outcome import charges_outcome
 
 if TYPE_CHECKING:
@@ -38,20 +38,19 @@ def resolve_with(
         specs/provo-receipt-format.md) if the payment is final now, else None.
 
     Raises:
-        ValueError: The receipt was edited, wasn't signed by `signer`, or records no card.
+        ValueError: The receipt was edited, wasn't signed by `signer`, records no card, or names only some of its
+            charges (linkhash-provo 0.1.0 cut a long list).
     """
     d = as_dict(receipt)
     check_own_receipt(d, signer)
     if d["outcome"]["status"] != "pending":
         return None
-    x = d.get("railDetail") or {}
-    if not x.get("cardId"):
-        raise ValueError("this receipt records no card to read")
+    ids = charges_named(d)  # the ones this receipt recorded: later purchases on the card aren't this one
+    x = d["railDetail"]
     remember = getattr(issuer, "remember", None)  # an issuer through a vault reads under the receipt's approval
     if remember is not None:
         remember(d)
-    ids = [i for i in str(x.get("authorizationIds") or "").split(",") if i]
-    if ids:  # the ones this receipt recorded: later purchases on the card aren't this one
+    if ids:
         try:
             charges = [issuer.charge(i) for i in ids]
         except Exception:
@@ -69,6 +68,6 @@ def resolve_with(
     outcome = charges_outcome(charges, x.get("currency"), detail, keep_open=True)
     if not outcome.is_terminal:
         return None
-    kept, _ = allowed_detail(detail, RAIL_DETAIL_KEYS)
+    kept, _ = allowed_detail(detail, RAIL_DETAIL_KEYS, id_lists=ID_LISTS)
     kept.pop("rail", None)
     return resolving_receipt(d, outcome, rail=RAIL, via="issuer_query", prev_hash=prev_hash, signer=signer, detail=kept)

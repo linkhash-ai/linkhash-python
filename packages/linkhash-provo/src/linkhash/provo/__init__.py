@@ -23,25 +23,25 @@ from linkhash.core.signers import KeyedSigner, SignerRefused, SignerUnavailable
 from linkhash.core.signing import InvalidRecordSignature, LocalSigner, RecordSigner, SignerKind, fingerprint_of
 from linkhash.core.verify import ChainChecks
 
-from ._adapters._capabilities import RailCapabilities, capabilities
-from ._adapters._caps import Cap
-from ._adapters._ceiling import PriceExceeded
-from ._adapters._channels import Channel, ChannelRefused, ChannelStore, MemoryChannels
-from ._adapters._connections import SellerConnections
-from ._adapters._discover import adiscover, discover
-from ._adapters._keyed import receipt_signer, tempo_account, x402_signer
-from ._adapters._keyed_tempo import KeyedTempoAccount
-from ._adapters._money_back import MoneyBack, RefundReport, check_refunds
-from ._adapters._onchain import OnChainChecks, OnChainReport, check_on_chain
-from ._adapters._options import CardOption, CheckoutOption, CredentialStep, Http, PaymentOption, acp, card, http, ucp
-from ._adapters._policy import NO_POLICY, Decider, Decision, DecisionRequest, Policies, Policy, policy
-from ._adapters._publications_medium import Written
-from ._adapters._publications_onchain import check_written
-from ._adapters._receipt_store import ReceiptNotKept, ReceiptStore
-from ._adapters._reply import Reply
-from ._adapters._spt import TokenIssuer
-from ._adapters._tempo_signing import SdkChanged
-from ._adapters.block._errors import (
+from ._internal._capabilities import RailCapabilities, capabilities
+from ._internal._caps import Cap
+from ._internal._ceiling import PriceExceeded
+from ._internal._channels import Channel, ChannelRefused, ChannelStore, MemoryChannels
+from ._internal._connections import SellerConnections
+from ._internal._discover import adiscover, discover
+from ._internal._keyed import receipt_signer, tempo_account, x402_signer
+from ._internal._keyed_tempo import KeyedTempoAccount
+from ._internal._money_back import MoneyBack, RefundReport, check_refunds
+from ._internal._onchain import OnChainChecks, OnChainReport, check_on_chain
+from ._internal._options import CardOption, CheckoutOption, CredentialStep, Http, PaymentOption, acp, card, http, ucp
+from ._internal._policy import NO_POLICY, Decider, Decision, DecisionRequest, Policies, Policy, policy
+from ._internal._publications_medium import Written
+from ._internal._publications_onchain import check_written
+from ._internal._receipt_store import ReceiptNotKept, ReceiptStore
+from ._internal._reply import Reply
+from ._internal._spt import TokenIssuer
+from ._internal._tempo_signing import SdkChanged
+from ._internal.block._errors import (
     ApprovalRequired,
     MandateViolation,
     NoPaymentBlock,
@@ -50,21 +50,21 @@ from ._adapters.block._errors import (
     PolicyBlocked,
     PolicyUnavailable,
 )
-from ._adapters.block._payment import Payment, payment
-from ._adapters.block._state import Decided, decided
-from ._adapters.config._keys import KeyRef, read_key
-from ._adapters.paying._apay import apay
-from ._adapters.paying._parts import QuoteNotPayable
-from ._adapters.paying._pay import pay
-from ._adapters.paying._quote import aquote, quote
-from ._adapters.picking._marks import RailsGiven
-from ._adapters.picking._offers import NoRailOffered, NotTaken, RailOffer, offered_rails
-from ._adapters.setting_up._clients import X402Signer
-from ._adapters.setting_up._rail_listing import RailListing
-from ._adapters.setting_up._rails import Rails
-from ._adapters.setting_up._setup import setup
-from ._adapters.vault._payment import NotSent
-from ._adapters.vault._vault import Vault, vault
+from ._internal.block._payment import Payment, payment
+from ._internal.block._state import Decided, decided
+from ._internal.config._keys import KeyRef, read_key
+from ._internal.paying._apay import apay
+from ._internal.paying._parts import QuoteNotPayable
+from ._internal.paying._pay import pay
+from ._internal.paying._quote import aquote, quote
+from ._internal.picking._marks import RailsGiven
+from ._internal.picking._offers import NoRailOffered, NotTaken, RailOffer, offered_rails
+from ._internal.setting_up._clients import X402Signer
+from ._internal.setting_up._rail_listing import RailListing
+from ._internal.setting_up._rails import Rails
+from ._internal.setting_up._setup import setup
+from ._internal.vault._payment import NotSent
+from ._internal.vault._vault import Vault, vault
 from .spec.anchoring import anchor
 from .spec.models import Money
 from .spec.names import CardIssuer, PolicyMode, Rail, Transport, VerdictKind

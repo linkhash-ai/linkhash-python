@@ -14,15 +14,15 @@ from typing import TYPE_CHECKING, cast
 
 from linkhash.core.times import now_rfc3339
 
-from ..._adapters._caps import Cap
-from ..._adapters._caps import over as _over
-from ..._adapters._policy import attached
-from ..._adapters.block._deciding import authorize, deny
-from ..._adapters.block._errors import OnePaymentPerBlock
-from ..._adapters.block._receipts import fiat, iso_decimals
-from ..._adapters.block._refusing import refusal
-from ..._adapters.block._state import claim, current, governed
-from ..._adapters.picking._marks import mark
+from ..._internal._caps import Cap
+from ..._internal._caps import over as _over
+from ..._internal._policy import attached
+from ..._internal.block._deciding import authorize, deny
+from ..._internal.block._errors import OnePaymentPerBlock
+from ..._internal.block._receipts import fiat, iso_decimals
+from ..._internal.block._refusing import refusal
+from ..._internal.block._state import claim, current, governed
+from ..._internal.picking._marks import mark
 from ...spec.models import EXACT, Money
 from ._common import RAIL, CardView, _decimal, lock_rank, log
 from ._issuer import Issuer
@@ -33,8 +33,8 @@ if TYPE_CHECKING:
 
     from linkhash.core.signing import RecordSigner
 
-    from ..._adapters._policy import Policies
-    from ..._adapters.block._block_state import BlockState
+    from ..._internal._policy import Policies
+    from ..._internal.block._block_state import BlockState
     from ...spec.quote import Quote
     from ._common import Charge
 
@@ -326,11 +326,12 @@ class Cards(_Receipts):
             )
             state.card_reused = card_id
             since = int(time.time()) - 60  # this block's charges: from about now, minus those already there
-            before = self.charges_since(card_id, since=since)
-            if before is None:
-                raise RuntimeError(f"couldn't read card {card_id}'s charges, so this purchase couldn't be told apart")
+            opened_first = getattr(self.issuer, "read_once_limited", False)
+            before = None if opened_first else self._already_there(card_id, since)
             try:
                 card = self.issuer.limit_to(card_id, minor=minor, categories=categories)
+                if before is None:  # still none of this purchase's: the agent isn't told to pay until this returns
+                    before = self._read_or_close(card_id, since)
             except Exception as e:
                 state.card_error = e
                 raise
@@ -348,6 +349,21 @@ class Cards(_Receipts):
         state.submitted_at = now_rfc3339()
         _warn_unlocked(self.issuer, card)
         return self._issued(card, reveal)
+
+    def _already_there(self, card_id: str, since: int) -> list[Charge]:
+        """The charges a card has before this purchase, which aren't this purchase's."""
+        before = self.charges_since(card_id, since=since)
+        if before is None:
+            raise RuntimeError(f"couldn't read card {card_id}'s charges, so this purchase couldn't be told apart")
+        return before
+
+    def _read_or_close(self, card_id: str, since: int) -> list[Charge]:
+        """The charges a card has already, read once it is open for this purchase. It is closed when they can't be."""
+        try:
+            return self._already_there(card_id, since)
+        except RuntimeError:
+            self.cancel(card_id)
+            raise
 
     def cancel(self, card_id: str) -> bool:
         """Cancel a card for good, so nothing more can be charged on it.

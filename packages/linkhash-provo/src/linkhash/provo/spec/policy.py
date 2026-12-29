@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -23,6 +23,7 @@ from linkhash.core.times import parse_rfc3339
 
 from ._holds import moved_though_failed
 from .channels import CHANNEL, inside_deposit, is_deposit
+from .models import EXACT
 from .receipt import as_dict
 from .verdicts import policy_ids
 
@@ -147,12 +148,13 @@ class Rules:
         cap = self.max_per_tx.get(currency)
         if cap is not None and value > cap:
             reasons.append("per_tx_cap")
-        cap = self.max_per_day.get(currency)
-        if cap is not None and today + value > cap:
-            reasons += ["daily_cap", f"remaining:{plain(max(cap - today, Decimal(0)))}"]
-        cap = self.budget.get(currency)
-        if cap is not None and spent + value > cap:
-            reasons += ["budget", f"remaining:{plain(max(cap - spent, Decimal(0)))}"]
+        with localcontext(EXACT):  # whatever precision the host set
+            cap = self.max_per_day.get(currency)
+            if cap is not None and today + value > cap:
+                reasons += ["daily_cap", f"remaining:{plain(max(cap - today, Decimal(0)))}"]
+            cap = self.budget.get(currency)
+            if cap is not None and spent + value > cap:
+                reasons += ["budget", f"remaining:{plain(max(cap - spent, Decimal(0)))}"]
         return reasons
 
 
@@ -265,13 +267,14 @@ def counted(receipt: dict, credits: dict | None = None) -> Spend | None:
         back_currency, back_value = money_of(back)
         if back_value is None or back_currency != currency:
             raise ValueError(f"credit for {receipt.get('receiptId')}: a Money dict in {currency}")
-        value = max(value - back_value, Decimal(0))
+        with localcontext(EXACT):
+            value = max(value - back_value, Decimal(0))
     when = dict_at(receipt, "timestamps").get("createdAt")
     try:
         at = parse_rfc3339(when) if isinstance(when, str) else None
     except ValueError:
         at = None
-    return Spend(str(receipt.get("receiptId")), at, currency, -value if status == "released" else value)
+    return Spend(str(receipt.get("receiptId")), at, currency, value.copy_negate() if status == "released" else value)
 
 
 def own(receipts: Iterable[Receipt | dict], policy_id: str) -> list[dict]:

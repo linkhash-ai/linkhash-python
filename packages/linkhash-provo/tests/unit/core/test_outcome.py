@@ -1,3 +1,5 @@
+import re
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -21,26 +23,59 @@ def test_default_retry_action_covers_all_codes():
     assert RetryAction.FIX_REQUEST.value != RetryAction.FIX_CONFIGURATION.value
 
 
-def test_settled_requires_fields():
-    with pytest.raises(ValueError):
-        Outcome(
-            status=Status.SETTLED,
-            stage=Stage.SETTLE,
-            finality_class=FinalityClass.NONE,
-            rail_reference="r",
-            amount_settled=Money("1", "USD"),
-        )
-    with pytest.raises(ValueError):
-        Outcome(
-            status=Status.SETTLED,
-            stage=Stage.SETTLE,
-            finality_class=FinalityClass.IRREVERSIBLE,
-            amount_settled=Money("1", "USD"),
-        )
-    with pytest.raises(ValueError):
-        Outcome(
-            status=Status.SETTLED, stage=Stage.SETTLE, finality_class=FinalityClass.IRREVERSIBLE, rail_reference="r"
-        )
+AT = datetime(2026, 11, 10, 9, 0, tzinfo=UTC)
+PAID = Money("1", "USD")
+SETTLED, ESCROWED, RELEASED = Outcome.settled("r", PAID), Outcome.escrowed("r", PAID), Outcome.released("r", PAID)
+FAILED = Outcome.failed(ErrorCode.VALIDATION_FAILED, Stage.VALIDATE)
+BLOCKED = Outcome.policy_blocked(decision_id="dec_1")
+UNKNOWN = Outcome.settlement_unknown(ErrorCode.TIMEOUT, Stage.SUBMIT)
+PENDING = Outcome(
+    status=Status.PENDING,
+    stage=Stage.SUBMIT,
+    finality_class=FinalityClass.CONDITIONAL,
+    pending_reason=PendingReason.NETWORK,
+    expires_at=AT,
+)
+
+
+@pytest.mark.parametrize(
+    "valid, change, said",
+    [
+        (SETTLED, {"finality_class": FinalityClass.NONE}, "settled requires finalityClass != none"),
+        (SETTLED, {"rail_reference": None}, "settled requires railReference"),
+        (SETTLED, {"amount_settled": None}, "settled requires amountSettled"),
+        (SETTLED, {"stage": Stage.SUBMIT}, "settled requires stage settle"),
+        (ESCROWED, {"finality_class": FinalityClass.NONE}, "escrowed requires finalityClass != none"),
+        (ESCROWED, {"amount_settled": None}, "escrowed requires amountSettled"),
+        (RELEASED, {"finality_class": FinalityClass.NONE}, "released requires finalityClass != none"),
+        (RELEASED, {"amount_settled": None}, "released requires amountSettled"),
+        (BLOCKED, {"stage": Stage.AUTHORIZE}, "policy_blocked requires stage validate"),
+        (BLOCKED, {"finality_class": FinalityClass.IRREVERSIBLE}, "finalityClass none"),
+        (PENDING, {"finality_class": FinalityClass.NONE}, "pending network requires finalityClass conditional"),
+        (PENDING, {"pending_reason": PendingReason.PAYER_ACTION}, "payer_action requires actionDescriptor"),
+        (FAILED, {"pending_reason": PendingReason.NETWORK}, "pendingReason and expiresAt appear iff pending"),
+        (SETTLED, {"expires_at": AT}, "pendingReason and expiresAt appear iff pending"),
+        (FAILED, {"reconcile_by": AT}, "reconcileBy appears iff settlement_unknown"),
+        (SETTLED, {"reconcile_by": AT}, "reconcileBy appears iff settlement_unknown"),
+        # money may have moved: what stops a caller paying again
+        (UNKNOWN, {"stage": Stage.VALIDATE}, "settlement_unknown requires stage submit or later"),
+        (UNKNOWN, {"stage": Stage.AUTHORIZE}, "settlement_unknown requires stage submit or later"),
+        (
+            UNKNOWN,
+            {"error": OutcomeError(ErrorCode.TIMEOUT, False, RetryAction.RETRY_SAME_KEY)},
+            "settlement_unknown requires retryAction reconcile_first",
+        ),
+        (
+            UNKNOWN,
+            {"error": OutcomeError(ErrorCode.TIMEOUT, True, RetryAction.RECONCILE_FIRST)},
+            "settlement_unknown error must be retryable=False",
+        ),
+    ],
+)
+def test_an_outcome_with_one_field_that_doesn_t_fit_its_status_is_refused(valid, change, said):
+    """Each starts from an outcome that is allowed and changes one field, so only the rule named can refuse it."""
+    with pytest.raises(ValueError, match=re.escape(said)):
+        replace(valid, **change)
 
 
 def test_failed_requires_error():
@@ -49,10 +84,6 @@ def test_failed_requires_error():
 
 
 def test_policy_blocked_invariants():
-    with pytest.raises(ValueError):
-        Outcome(status=Status.POLICY_BLOCKED, stage=Stage.AUTHORIZE, finality_class=FinalityClass.NONE)
-    with pytest.raises(ValueError):
-        Outcome(status=Status.POLICY_BLOCKED, stage=Stage.VALIDATE, finality_class=FinalityClass.IRREVERSIBLE)
     with pytest.raises(ValueError):  # POV §5.2: no decisionId is a bug
         Outcome.policy_blocked()
     o = Outcome.policy_blocked(decision_id="dec_1")

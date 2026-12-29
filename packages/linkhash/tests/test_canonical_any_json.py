@@ -2,6 +2,7 @@
 counterparty's text made fit for a record. The number vectors are RFC 8785's own (Appendix B), each an IEEE 754 double
 given by its bits."""
 
+import decimal
 import json
 import struct
 
@@ -114,3 +115,15 @@ def test_i_json_replaces_forbidden_code_points_in_values_and_keys():
 def test_i_json_leaves_ascii_and_allowed_text_as_it_is():
     allowed = {"text": "ascii", "emoji": "\U0001f600", "private": "", "edge": "﷏ﷰ"}
     assert i_json(allowed) == allowed
+
+
+@pytest.mark.parametrize("obj", [{1: 2}, {"a": 1, 2: 3}, {"terms": [{None: "x"}]}])
+def test_a_key_that_isn_t_text_is_refused(obj):
+    with pytest.raises(TypeError, match="non-string key"):
+        canonicalize(obj, allow_floats=True)
+
+
+def test_a_number_is_written_whole_whatever_precision_the_host_set():
+    """Catches a float's digits rounded to the host's decimal precision, which would change what is hashed."""
+    with decimal.localcontext(prec=4):
+        assert canonicalize([1.23456789], allow_floats=True) == b"[1.23456789]"

@@ -14,6 +14,7 @@ from linkhash.core.vault import VaultKey
 
 from ._assurance import lowered as assurance_lowered
 from ._assurance import problem as assurance_problem
+from ._receipt_size import problem as size_problem
 from ._signed_decisions import problem as unsigned_problem
 from ._signed_decisions import unsigned_policies_given
 from ._timestamps import problem as times_problem
@@ -78,8 +79,7 @@ class ReceiptType:
         """Return what is wrong with one receipt beyond its links, hash and signature, or None."""
         return (
             (self._whole and _not_whole(record))
-            or assurance_problem(record)
-            or check_anomalies(record)
+            or _inconsistent(record)
             or _verdict_error(record, keys, self._services)
             or unsigned_problem(record, self._services, self._unsigned_policies)
             or (countersignature_problem(record, self._vaults, self._services) if self._vaults else None)
@@ -89,6 +89,16 @@ class ReceiptType:
         """Return (error, receiptId) for a receipt that lowers the chain's assurance tier, or None."""
         # what spans a chain's payments is checked across every chain, in verify()
         return assurance_lowered(records)
+
+
+def problem_alone(record: dict) -> str | None:
+    """Return what a receipt's own fields show is wrong with it, or None. No key is at hand, and its signature may
+    still be to come."""
+    return _not_whole({"signature": None, **record}) or _inconsistent(record)
+
+
+def _inconsistent(record: dict) -> str | None:
+    return assurance_problem(record) or check_anomalies(record)
 
 
 def _not_whole(r: dict) -> str | None:
@@ -102,7 +112,7 @@ def _not_whole(r: dict) -> str | None:
     if r["schemaVersion"] not in KNOWN_SCHEMAS:
         known = ", ".join(KNOWN_SCHEMAS)
         return f"unknown schemaVersion {r['schemaVersion']!r} (this verifier reads {known})"
-    found = incomplete(r) or times_problem(r)  # every key of its objects too, and its times
+    found = incomplete(r) or times_problem(r) or size_problem(r)  # every key of its objects too, its times, its size
     if found:
         return found
     if not isinstance(r["idempotencyKey"], str) or not r["idempotencyKey"]:

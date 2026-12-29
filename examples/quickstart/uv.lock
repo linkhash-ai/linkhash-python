@@ -1076,7 +1076,7 @@ wheels = [
 
 [[package]]
 name = "linkhash"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "../../packages/linkhash" }
 dependencies = [
     { name = "cryptography" },
@@ -1099,7 +1099,7 @@ dev = [
 
 [[package]]
 name = "linkhash-provo"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "../../packages/linkhash-provo" }
 dependencies = [
     { name = "cryptography" },

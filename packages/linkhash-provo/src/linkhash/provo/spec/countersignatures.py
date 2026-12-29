@@ -140,7 +140,8 @@ def _each(receipt: dict, vaults: Sequence[str | VaultKey], services: Mapping) ->
             return
         over = {"kind": APPROVED, "decision_id": d.get("decisionId"), "action_hash": action}
         wrong, why = _checked(approved, vaults, dated_by_a_service(receipt, d, services), over)
-        yield APPROVED, wrong and f"decision {str(d.get('decisionId'))[:80]}'s vault countersignature: {wrong}", why
+        named = str(d.get("decisionId"))[:80]
+        yield APPROVED, wrong and f"the vault countersignature on decision {named!r}: {wrong}", why
     for c in beside or ():
         if _signed(c):
             said = c["statement"].get("type") if isinstance(c["statement"], dict) else None

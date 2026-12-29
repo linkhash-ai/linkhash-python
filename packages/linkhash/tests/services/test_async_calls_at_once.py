@@ -34,9 +34,13 @@ class AnswersOnceAllHaveAsked(BaseHTTPRequestHandler):
         pass
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = AT_ONCE  # by default 5 wait to be accepted, and a slow machine turns the rest away
+
+
 def test_more_calls_at_once_than_the_default_pool_s_threads_are_all_at_the_service_together(tmp_path):
-    server = ThreadingHTTPServer(("127.0.0.1", 0), AnswersOnceAllHaveAsked)
-    server.daemon_threads = True
+    server = Server(("127.0.0.1", 0), AnswersOnceAllHaveAsked)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         url = f"http://127.0.0.1:{server.server_port}"

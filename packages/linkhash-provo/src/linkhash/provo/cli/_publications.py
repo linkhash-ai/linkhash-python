@@ -4,6 +4,7 @@ import argparse
 
 from linkhash.core.parse import parse_record
 
+from ._exit_codes import BROKEN, UNCHECKED
 from ._files import read_lines
 from ._on_chain import networks
 from ._printable import say
@@ -37,19 +38,22 @@ def written_command(args: argparse.Namespace) -> int:
             "written anywhere (add --publisher and --publications-node)"
         )
         return 0
-    from .._adapters._publications_onchain import check_written
+    from .._internal._publications_onchain import check_written
 
     records = [parse_record(line) for line in read_lines(args.publications)[0]]  # verify() read them just now
     medium = str(records[0].get("medium")) if records else None
     node = args.publications_node or networks(args.check_on_chain).get(medium)
     if records and not node:
         say(f"on chain:  not read: no node was given for the publications' medium ({medium}): --publications-node")
-        return 1
+        return UNCHECKED
     found = check_written(records, args.publisher, node or "")
+    if found.unread:
+        say(f"on chain:  not read: {found.error} ({found.count:,} of {len(records):,} found)")
+        return UNCHECKED
     if not found.ok:
         where = f" at {found.broken_at}" if found.broken_at else ""
         say(f"on chain:  BROKEN{where}: {found.error} ({found.count:,} of {len(records):,} found)")
-        return 1
+        return BROKEN
     newest = f"; newest at {found.newest_at}" if found.newest_at else ""
     say(f"on chain:  {found.count:,} of {len(records):,} found at {medium} from {args.publisher}{newest}")
     return 0

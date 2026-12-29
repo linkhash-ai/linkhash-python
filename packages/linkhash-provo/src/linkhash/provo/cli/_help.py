@@ -7,8 +7,8 @@ the issuers' keys, the AP2 mandates the receipts were made under, and, when you 
 endpoints, that each settled payment really moved on-chain. With a chain's anchors and
 its publication records, it checks what was published where nobody can rewrite it, and,
 given the publisher's address and that chain's node, that it was written there. Exits 0
-when all of it checks out, 1 when something doesn't, 2 when it can't read what you gave
-it.
+when all of it checks out, 1 when something doesn't, 2 when a check couldn't run (a file
+it can't read, a node that didn't answer about a payment).
 
 By default the file holds whole histories: every chain starts at genesis, so a receipt
 missing anywhere, the first included, is caught. It may hold any number of chains, from

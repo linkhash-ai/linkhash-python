@@ -9,16 +9,16 @@ from typing import TYPE_CHECKING
 
 from linkhash.core.signing import RecordSigner
 
-from ..._adapters.block._receipts import block_receipt
-from ..._adapters.block._refusing import refused_outcome
+from ..._internal.block._receipts import block_receipt
+from ..._internal.block._refusing import refused_outcome
 from ...spec.receipt import Receipt, allowed_detail
 from .._logged import logged
-from ._common import CAPTURE_WINDOW, DEBUG_DETAIL_KEYS, RAIL, RAIL_DETAIL_KEYS
+from ._common import CAPTURE_WINDOW, DEBUG_DETAIL_KEYS, ID_LISTS, RAIL, RAIL_DETAIL_KEYS
 from ._issuer import Issuer
 from ._outcome import _issue_failure, _pending_capture, charges_outcome
 
 if TYPE_CHECKING:
-    from ..._adapters.block._block_state import BlockState
+    from ..._internal.block._block_state import BlockState
 
 _ASK_AGAIN = 0.5  # seconds between asks, while an issuer may not list a new charge yet
 
@@ -104,7 +104,7 @@ class _Receipts:
             else:
                 outcome = charges_outcome(charges, req.get("currency"), detail, keep_open=bool(req.get("keep_open")))
         to, offer = terms(req)
-        kept, debug = allowed_detail(detail, RAIL_DETAIL_KEYS, DEBUG_DETAIL_KEYS)
+        kept, debug = allowed_detail(detail, RAIL_DETAIL_KEYS, DEBUG_DETAIL_KEYS, id_lists=ID_LISTS)
         max_money = req.get("max_money") if card is not None else None
         return logged(
             block_receipt(

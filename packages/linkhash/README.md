@@ -5,7 +5,7 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/linkhash)](https://pypi.org/project/linkhash/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/linkhash-ai/linkhash-python/blob/main/LICENSE)
 
-Signed records, each linked to the one before it. Anyone with the public key can tell that no record was edited, forged, removed or reordered.
+Signed records, each linked to the one before it. Anyone with the public key can tell if one was edited, forged, reordered, or removed from before the newest. Anchors show if the newest were removed too.
 
 `linkhash` is the base of LinkHash's signed receipts. It keeps no state and knows nothing about payments. [`linkhash-provo`](https://github.com/linkhash-ai/linkhash-python/tree/main/packages/linkhash-provo) builds payment receipts on it.
 
@@ -106,7 +106,7 @@ You keep the records, and pass the last hash when you seal the next. What a reco
 - `linkhash.core.decision_tokens`: a decision token's form, a compact JWS over Ed25519, for any kind of action.
 - `linkhash.core.engine_key_history`, `Issuers`: a policy engine's decision keys, with their history, as the engine publishes them. `linkhash.core.engine_keys` holds one such key over time, and which of its tokens still count.
 - `linkhash.core.vault`: `check_countersignature` and `by_one_of` check a vault's countersignature against its identity key. `vault_key_history` reads a vault's keys over time.
-- `linkhash.core.services`: the client of LinkHash's policy engine and vault, by their address, as the [LinkHash Service Protocol](https://github.com/linkhash-ai/linkhash-python/blob/main/specs/linkhash-service-protocol.md) defines it. `Instance` is one running copy of an agent: it makes its own key on first use, enrolls once with an operator's token, and signs each request. Its key is in a `KeyFile`, or a store of yours (`InstanceKeys`), such as a KMS. A domain's library makes the instance for you: in payments, `linkhash.provo.policy(url=…)`.
+- `linkhash.core.services`: the client of LinkHash's policy engine and vault, which aren't open yet, by their address, as the [LinkHash Service Protocol](https://github.com/linkhash-ai/linkhash-python/blob/main/specs/linkhash-service-protocol.md) defines it. [Join the waitlist](https://www.linkhash.ai/#join) and we'll notify you when they're ready. `Instance` is one running copy of an agent: it makes its own key on first use, enrolls once with an operator's token, and signs each request. Its key is in a `KeyFile`, or a store of yours (`InstanceKeys`), such as a KMS. A domain's library makes the instance for you: in payments, `linkhash.provo.policy(url=…)`.
   - `linkhash.core.services.protocol` is the rest of the client, for domain libraries. It carries no stability promise.
 
 ## Development

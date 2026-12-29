@@ -141,7 +141,7 @@ def test_without_a_token_limit_the_most_is_the_total(business):
 def test_each_ending_and_one_chain():
     signer = LocalSigner(SEED)
     chain, prev = [], None
-    modes = ["ok", "async", "escalate", "3ds", "declined", "gone", "bad", "conflict", "error", "lost"]
+    modes = ["ok", "async", "escalate", "3ds", "declined", "gone", "bad", "conflict", "error", "busy", "lost"]
     for mode in modes:
         b = Business()
         b.mode = mode
@@ -160,6 +160,7 @@ def test_each_ending_and_one_chain():
         ("failed", "validation_failed"),  # 401: not processed
         ("failed", "validation_failed"),  # 409: the key was reused with another payload
         ("settlement_unknown", "rail_unavailable"),  # 503 after complete: it may have charged
+        ("settlement_unknown", "rail_unavailable"),  # 429: too busy to say whether it did
         ("settlement_unknown", "rail_unavailable"),  # no reply
     ]
     pending = {m: chain[i]["outcome"] for i, m in enumerate(modes) if chain[i]["outcome"]["status"] == "pending"}
@@ -360,6 +361,44 @@ def test_a_handler_named_final_settles_irreversible(business):
         attach(LocalSigner(SEED), httpx.Client(), policy=NO_POLICY, finality={"x": "forever"})
 
 
+@pytest.mark.parametrize("over", ["rest", "mcp"])
+def test_a_handler_named_final_resolves_irreversible(over):
+    """Catches a payment that can't be reversed resolved as one that can."""
+    b, finality = Business(), {"stripe_payments": "irreversible"}
+    b.mode = "error"
+    unknown = present(checkout(b, tokenize=False))
+    b.state = "completed"
+    given = {"prev_hash": unknown.receipt_hash, "signer": LocalSigner(SEED)}
+
+    def resolved(**kw):
+        if over == "rest":
+            r = resolve(unknown, http=httpx.Client(transport=httpx.MockTransport(b)), **given, **kw)
+        else:
+            r = asyncio.run(aresolve_mcp(unknown, session=McpSession(b), ucp_agent={}, **given, **kw))
+        return present(r).to_dict()["outcome"]["finalityClass"]
+
+    assert (resolved(finality=finality), resolved()) == ("irreversible", "reversible_window")
+
+
+def test_the_selected_instrument_is_the_one_that_paid(business):
+    """UCP lets a complete carry several instruments and marks the one that pays. Catches the first one taken for it:
+    the receipt then names another handler, and that one's finality."""
+    shop = attach(
+        LocalSigner(SEED),
+        httpx.Client(base_url=BASE, transport=httpx.MockTransport(business)),
+        policy=NO_POLICY,
+        finality={"crypto_pay": "irreversible"},
+    )
+    (card,), (crypto,) = instrument()["instruments"], instrument("crypto_pay")["instruments"]
+    both = {"instruments": [{**card, "selected": False}, {**crypto, "id": "instr_2", "type": "crypto"}]}
+    c = shop.post("/checkout-sessions", json={}).json()
+    with payment(agent_name="a", idempotency_key="two", prev_hash=None) as p:
+        shop.post(f"/checkout-sessions/{c['id']}/complete", json={"payment": both})
+    r = present(p.receipt).to_dict()
+    assert (r["railDetail"]["handlerId"], r["railDetail"]["instrumentType"]) == ("crypto_pay", "crypto")
+    assert r["outcome"]["finalityClass"] == "irreversible"
+
+
 # ---- over MCP: the same business, as UCP's MCP binding's tools ---------------------------------
 
 
@@ -403,6 +442,31 @@ class McpSession:
         if response.status_code >= 400:
             raise McpError(-32000, response.json().get("content", "protocol error"))
         return ToolResult(response.json())
+
+
+def test_mcp_a_complete_with_no_block_open_isn_t_sent(business):
+    """As over REST, it is refused. Catches a payment made over MCP that leaves no receipt."""
+    from linkhash.provo import NoPaymentBlock
+
+    session = attach_mcp(LocalSigner(SEED), McpSession(business), policy=NO_POLICY)
+    with pytest.raises(NoPaymentBlock):
+        asyncio.run(session.call_tool("complete_checkout", {"meta": {}, "id": "chk_1", "checkout": {}}))
+    assert business.completes == 0
+
+
+def test_mcp_your_own_idempotency_key_is_kept(business):
+    """Catches your key replaced by the block's: a retry under your key would then be another payment."""
+    session = attach_mcp(LocalSigner(SEED), McpSession(business), policy=NO_POLICY)
+
+    async def go():
+        c = (await session.call_tool("create_checkout", {"meta": {}, "checkout": {}})).structured_content
+        with payment(agent_name="a", idempotency_key="the-block-s", prev_hash=None) as p:
+            complete = {"meta": {"idempotency-key": "mine"}, "id": c["id"], "checkout": {"payment": instrument()}}
+            await session.call_tool("complete_checkout", complete)
+        return p.receipt
+
+    r = present(asyncio.run(go())).to_dict()
+    assert business.seen_keys == ["mine"] and r["railDetail"]["idempotencyKey"] == "mine"
 
 
 def mcp_checkout(b, *, key="m1", prev=None, finality=None):
@@ -517,9 +581,23 @@ def test_jcs_writes_numbers_as_ecmascript_does():
     )
 
 
-def test_a_crypto_credential_says_who_paid_and_what_it_authorized(business):
-    """A crypto handler's credential is a signed x402 payment: the receipt keeps who signed it and what it
-    authorized (never the signature), so the transfer can be found on-chain."""
+def _eip3009(payer, payee, nonce):
+    authorization = {"from": payer, "to": payee, "value": "899000", "nonce": nonce, "validBefore": "1999999999"}
+    return {"authorization": authorization}
+
+
+def _permit2(payer, payee, nonce):
+    permitted = {"token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", "amount": "899000"}
+    witness = {"to": payee, "validAfter": "0"}
+    spender = "0x" + "dd" * 20  # x402's proxy, which isn't whom it pays
+    signed = {"permitted": permitted, "from": payer, "spender": spender, "nonce": nonce, "deadline": "1999999999"}
+    return {"permit2Authorization": {**signed, "witness": witness}}
+
+
+@pytest.mark.parametrize(("signs", "method"), [(_eip3009, "eip3009"), (_permit2, "permit2")])
+def test_a_crypto_credential_says_who_paid_and_what_it_authorized(business, signs, method):
+    """A crypto handler's credential is a signed x402 payment, by EIP-3009 or Permit2: the receipt keeps who signed it
+    and what it authorized (never the signature), so the transfer can be found on-chain."""
     import base64
 
     signed = {
@@ -527,13 +605,7 @@ def test_a_crypto_credential_says_who_paid_and_what_it_authorized(business):
         "accepted": {"network": "eip155:84532", "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e"},
         "payload": {
             "signature": "0xsignature_secret",
-            "authorization": {
-                "from": "0x" + "aa" * 20,
-                "to": "0x" + "bb" * 20,
-                "value": "899000",
-                "nonce": "0x" + "cc" * 32,
-                "validBefore": "1999999999",
-            },
+            **signs("0x" + "aa" * 20, "0x" + "bb" * 20, "0x" + "cc" * 32),
         },
     }
     token = base64.b64encode(json.dumps(signed).encode()).decode()
@@ -560,6 +632,7 @@ def test_a_crypto_credential_says_who_paid_and_what_it_authorized(business):
     d = p.receipt.to_dict()["railDetail"]
     assert (d["x402Payer"], d["x402PayTo"], d["x402AmountAtomic"]) == ("0x" + "aa" * 20, "0x" + "bb" * 20, "899000")
     assert (d["x402Network"], d["x402Nonce"], d["x402ValidBefore"]) == ("eip155:84532", "0x" + "cc" * 32, 1999999999)
+    assert d["x402TransferMethod"] == method
     assert "signature_secret" not in json.dumps(p.receipt.to_dict())
 
 

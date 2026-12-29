@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, TypeGuard, cast
 
-from ..._adapters._checkout import total
-from ..._adapters._checkouts import amount_cap, warn_sending_a_card
+from ..._internal._checkout import total
+from ..._internal._checkouts import amount_cap, warn_sending_a_card
 from . import _models as models
 from ._common import ATTACHMENT
 
@@ -17,9 +17,11 @@ if TYPE_CHECKING:
 
     import httpx
 
-    from ..._adapters._options import CredentialStep
-    from ..._adapters._spt import TokenIssuer
-    from ..._adapters.picking._marks import McpSession
+    from ..._internal._options import CredentialStep
+    from ..._internal._spt import TokenIssuer
+    from ..._internal.picking._marks import McpSession
+
+CARD_NUMBERS = ("card", "pan")  # what UCP's SDK calls a card's number: "pan" since 0.5.0, "card" before
 
 
 def tokenize(
@@ -51,7 +53,7 @@ def tokenize(
     """
 
     def request(checkout: dict) -> dict:
-        if isinstance(fields.get("credential"), dict) and fields["credential"].get("type") == "card":
+        if isinstance(fields.get("credential"), dict) and fields["credential"].get("type") in CARD_NUMBERS:
             warn_sending_a_card("ucp.tokenize", "the business's payment handler")
         binding = {"type": "dev.ucp.shopping.checkout", "id": checkout["id"]}
         usage = {"max_amount": amount_cap(total(checkout), limit), "currency": checkout.get("currency")}
@@ -113,9 +115,9 @@ def issue_shared_payment_token(
             malformed.
         ImportError: Stripe's SDK (stripe) is not installed.
     """
-    from ..._adapters import _spt
-    from ..._adapters.block._deciding import adeciding, deciding
-    from ..._adapters.block._state import current
+    from ..._internal import _spt
+    from ..._internal.block._deciding import adeciding, deciding
+    from ..._internal.block._state import current
 
     a = getattr(client, ATTACHMENT, None)
     if a is None:
@@ -187,7 +189,7 @@ def business_profile(checkout: dict) -> str:
     Raises:
         ValueError: The checkout names no profile, or more than one.
     """
-    from ..._adapters._checkouts import _selected
+    from ..._internal._checkouts import _selected
 
     handlers = list(_handlers(checkout).get(STRIPE_HANDLER) or [])
     chosen = (_selected(checkout) or {}).get("handler_id")
@@ -208,7 +210,7 @@ def _stripe_pays(checkout: dict) -> None:
 
     The business's choice comes first. `NotTaken` is raised before anything is issued, so `provo.pay()` moves to
     your next option."""
-    from ..._adapters.picking._offers import NotTaken
+    from ..._internal.picking._offers import NotTaken
 
     listed = _handlers(checkout)
     if listed and STRIPE_HANDLER not in listed:

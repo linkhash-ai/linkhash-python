@@ -85,6 +85,21 @@ def test_a_payment_settled_twice_is_caught():
     assert "settled twice" in present(verify([a, b], [KEY.public_key()]).error)
 
 
+def test_a_payment_settled_twice_is_caught_across_chains():
+    """Many instances of an agent share its key, each with a chain of its own. Catches one payment settled by two."""
+    a, b = (seal(body(n, key="pay-1", status="settled"), None, KEY) for n in (0, 1))
+    report = verify([a, b], [KEY.public_key()])
+    assert not report.ok and report.error == "idempotencyKey 'pay-1' settled twice"
+    other = seal(body(1, key="pay-2", status="settled"), None, KEY)
+    assert verify([a, other], [KEY.public_key()]).chains == 2
+
+
+def test_a_receipt_with_an_empty_payment_key_is_refused():
+    """Catches payments under no key, which can't be told apart or seen settled twice."""
+    report = verify([seal({**body(0, status="settled"), "idempotencyKey": ""}, None, KEY)], [KEY.public_key()])
+    assert not report.ok and "idempotencyKey is the payment's key, a non-empty string" in str(report.error)
+
+
 def test_a_cut_short_chain_still_verifies():
     """The documented limit: without a store or heads, dropping the newest
     receipts can't be seen from the receipts alone."""
@@ -141,6 +156,21 @@ def test_an_absent_anomalies_hides_nothing():
     assert verify([seal(fine, None, KEY)], [KEY.public_key()]).ok  # nothing to flag: absent is null
 
 
+@pytest.mark.parametrize("agreed", ["offer", "intent"])
+def test_a_payment_settled_in_another_currency_than_agreed_must_say_so(agreed):
+    """0.90 EUR for an offer, or under a ceiling, of 1 USDC: the numbers don't compare. Catches it passing unsaid."""
+    usdc = {"amount": "1", "currency": "USDC"}
+    terms = {
+        "offer": {"offer": {"amount": usdc, "rail": "card"}},
+        "intent": {"intent": {"to": {"url": "https://x.example"}, "maxMoney": usdc}},
+    }
+    paid = whole({**body(0, status="settled"), **terms[agreed], "amountSettled": {"amount": "0.90", "currency": "EUR"}})
+    unsaid = verify([seal(paid, None, KEY)], [KEY.public_key()])
+    assert not unsaid.ok and "expected ['settled_in_other_currency']" in str(unsaid.error)
+    said = verify([seal({**paid, "anomalies": ["settled_in_other_currency"]}, None, KEY)], [KEY.public_key()])
+    assert said.ok, said.error
+
+
 def _resolving(n, target, status, prev):
     r = body(n, key="pay", status=status)
     r["railDetail"] = {"rail": "x402", "resolvesReceiptId": target}
@@ -164,6 +194,15 @@ def test_a_window_still_catches_a_second_or_open_resolution(second):
     lone_window = verify([lone], [KEY.public_key()], checks=[X402Checks()], continue_from=unknown["receiptHash"])
     assert lone_window.error is not None
     assert not lone_window.ok and "isn't final" in lone_window.error
+
+
+def test_a_receipt_resolves_one_of_its_own_payment_only():
+    """Catches a payment whose reply was lost closed by the receipt of another one."""
+    unknown = seal(body(1, key="another", status="settlement_unknown"), None, KEY)
+    report = verify([unknown, _resolving(2, "rcpt_1", "settled", unknown["receiptHash"])], [KEY.public_key()])
+    assert not report.ok and report.error == "x402: it resolves a receipt for another payment"
+    own = seal(body(1, key="pay", status="settlement_unknown"), None, KEY)
+    assert verify([own, _resolving(2, "rcpt_1", "settled", own["receiptHash"])], [KEY.public_key()]).ok
 
 
 def test_receipt_ids_are_uuid_v7():

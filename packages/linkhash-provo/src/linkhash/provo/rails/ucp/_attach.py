@@ -11,18 +11,19 @@ from typing import TYPE_CHECKING, Any, cast
 from linkhash.core.parse import dict_at
 from linkhash.core.times import now_rfc3339
 
-from ..._adapters._caps import Cap
-from ..._adapters._caps import caps as _caps
-from ..._adapters._caps import over as _over
-from ..._adapters._checkout import _json, watch
-from ..._adapters._policy import attached
-from ..._adapters._reply import Reply, http_reply, mcp_object, mcp_reply
-from ..._adapters.block._deciding import adeciding, deny
-from ..._adapters.block._errors import NO_BLOCK, NoPaymentBlock, OnePaymentPerBlock
-from ..._adapters.block._receipts import fiat
-from ..._adapters.block._refusing import refusal
-from ..._adapters.block._state import claim, current, governed, joins
-from ..._adapters.picking._marks import attach_once, before_credential, mark
+from ..._internal._caps import Cap
+from ..._internal._caps import caps as _caps
+from ..._internal._caps import over as _over
+from ..._internal._checkout import _json, watch
+from ..._internal._header_key import header_key
+from ..._internal._policy import attached
+from ..._internal._reply import Reply, http_reply, mcp_object, mcp_reply
+from ..._internal.block._deciding import adeciding, deny
+from ..._internal.block._errors import NO_BLOCK, NoPaymentBlock, OnePaymentPerBlock
+from ..._internal.block._receipts import fiat
+from ..._internal.block._refusing import refusal
+from ..._internal.block._state import claim, current, governed, joins
+from ..._internal.picking._marks import attach_once, before_credential, mark
 from ...spec.outcome import FinalityClass
 from ._ap2 import _jws_header, _keys, _verified, checkout_jwt, require_sdk
 from ._common import (
@@ -49,9 +50,9 @@ if TYPE_CHECKING:
     import httpx
     from linkhash.core.signing import RecordSigner
 
-    from ..._adapters._policy import Policies
-    from ..._adapters.block._block_state import BlockState
-    from ..._adapters.picking._marks import McpSession
+    from ..._internal._policy import Policies
+    from ..._internal.block._block_state import BlockState
+    from ..._internal.picking._marks import McpSession
     from ._ap2 import BusinessKeys
 
 
@@ -139,7 +140,7 @@ def attach_mcp[S: McpSession](
         business_keys: As for `attach()`. A function is given None, since an MCP checkout has no URL.
         business: The URL of the business whose MCP server the session is connected to. Each receipt names it as
             whom it pays (`intent.to.url`, `railDetail.business`), which a policy's merchant allowlist matches.
-            Without it the receipt names only the session, and an allowlist refuses the payment.
+            Without it `intent.to` names only the session, and an allowlist refuses the payment.
         max_amount_per_payment: As for `attach()`.
 
     Returns:
@@ -336,7 +337,7 @@ class _Attachment(_Receipts):
         where = _session_url(request.url, sid) if sid else None
         key = request.headers.get("Idempotency-Key")
         if kind in ("complete", "cancel") and request.method == "POST" and not key and self._mine(state):
-            key = request.headers["Idempotency-Key"] = state.key[:255]
+            key = request.headers["Idempotency-Key"] = header_key(state.key)[:255]
         if kind == "session" and request.method in ("POST", "PUT", "PATCH"):  # create or update: what you chose
             self._chosen(state, _body(request))
         if request.method == "POST":

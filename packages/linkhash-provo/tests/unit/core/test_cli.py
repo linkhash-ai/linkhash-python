@@ -5,9 +5,11 @@ import json
 import subprocess
 import sys
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from cryptography.hazmat.primitives import serialization
+from linkhash.core.times import rfc3339
 from support.receipts import whole
 
 from linkhash.provo import LocalSigner, seal
@@ -83,6 +85,66 @@ def test_ledger_lists_receipts_and_totals(tmp_path):
     path, _ = _files(tmp_path)
     rc, out = _run(["ledger", str(path)])
     assert rc == 0 and "3 receipts · spent 0.03 USDC · failed 0" in out and "api.example.com" in out
+
+
+def _dated(tmp_path):
+    """A file, its lines out of order: a payment of three days ago, and in the last two hours one settled, one whose
+    reply was lost, one a policy blocked and two that failed. Returns it, and the receipts by age, oldest first."""
+    usdc = {"currency": "USDC"}
+    now = datetime.now(UTC)
+    made = []
+    for n, (ago, status, amount) in enumerate(
+        (
+            (timedelta(days=3), "settled", "5.00"),
+            (timedelta(hours=2), "settled", "0.02"),
+            (timedelta(minutes=50), "settlement_unknown", "1.00"),
+            (timedelta(minutes=40), "policy_blocked", "7.00"),
+            (timedelta(minutes=30), "failed", "3.00"),
+            (timedelta(minutes=20), "failed", "3.00"),
+        )
+    ):
+        body = whole(
+            {
+                "receiptId": f"rcpt_{n}",
+                "idempotencyKey": f"k{n}",
+                "agent": {"keyFingerprint": KEY.fingerprint, "signer": "local"},
+                "intent": {"to": {"url": "https://api.example.com/x"}},
+                "offer": {"amount": {"amount": amount, **usdc}},
+                "outcome": {"status": status},
+                "amountSettled": {"amount": amount, **usdc} if status == "settled" else None,
+                "timestamps": {"createdAt": rfc3339(now - ago)},
+            }
+        )
+        made.append(seal(body, None, KEY))
+    path = tmp_path / "receipts.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in reversed(made)))
+    return str(path), made
+
+
+@pytest.mark.parametrize(
+    "last, summary",
+    [
+        ([], "6 receipts · spent 5.02 USDC · failed 2 · blocked 1"),
+        (["--last", "7d"], "6 receipts · spent 5.02 USDC · failed 2 · blocked 1"),
+        (["--last", "24h"], "5 receipts · spent 0.02 USDC · failed 2 · blocked 1"),
+        (["--last", "90m"], "4 receipts · spent 0 · failed 2 · blocked 1"),
+    ],
+)
+def test_ledger_adds_up_what_settled_in_the_time_asked_for(tmp_path, last, summary):
+    """Catches a payment outside the window counted, hours read as minutes, and money that only may have moved, or
+    was refused, added to what was spent."""
+    path, _ = _dated(tmp_path)
+    rc, out = _run(["ledger", path, *last])
+    assert rc == 0 and out.splitlines()[-1] == summary
+
+
+def test_ledger_as_json_is_the_receipts_themselves(tmp_path):
+    """Oldest first, whole, and those in the time asked for. Catches receipts left out of what a program reads."""
+    path, made = _dated(tmp_path)
+    rc, out = _run(["ledger", path, "--json"])
+    assert rc == 0 and json.loads(out) == made
+    rc, out = _run(["ledger", path, "--json", "--last", "24h"])
+    assert rc == 0 and json.loads(out) == made[1:]
 
 
 def test_a_window_verifies_from_the_hash_it_continues_from(tmp_path):
@@ -349,10 +411,41 @@ def test_verify_reads_the_publications_from_their_medium_when_given_the_publishe
     rc, out = _run([*argv, "--publisher", "0x" + "ee" * 20, "--check-on-chain", f"{MEDIUM}={node.url}"])
     assert rc == 1 and "on chain:  BROKEN at publication 1: it says it was written from" in out
     rc, out = _run([*argv, "--publisher", PUBLISHER, "--check-on-chain", f"eip155:8453={node.url}"])
-    assert rc == 1 and f"on chain:  not read: no node was given for the publications' medium ({MEDIUM})" in out
+    assert rc == 2 and f"on chain:  not read: no node was given for the publications' medium ({MEDIUM})" in out
     # --publications-node reads the publications alone: the receipts' own payments aren't asked about
     rc, out = _run([*argv, "--publisher", PUBLISHER, "--publications-node", node.url])
     assert rc == 0 and f"on chain:  2 of 2 found at {MEDIUM} from {PUBLISHER}" in out and "on-chain:" not in out
+
+
+def test_what_is_broken_exits_1_whatever_check_can_t_run(tmp_path):
+    """Catches exit 2, "couldn't check", after BROKEN was printed, because a later check's file or option can't be
+    read; and a publication whose medium is no chain blamed on the node."""
+    pytest.importorskip("eth_account")
+    from support.evm_node import EvmNode
+    from support.publications import PUBLISHER, written
+
+    argv, publications, published = _published(tmp_path)
+    node = EvmNode(written(published, sent=3))  # one more than were given: withheld
+    read = [*argv, "--publisher", PUBLISHER, "--publications-node", node.url]
+    for more in ([], ["--mandate-issuer-keys", str(tmp_path / "none.jwks")], ["--check-on-chain", "eip155:1"]):
+        with redirect_stderr(io.StringIO()):
+            rc, out = _run([*read, *more])
+        assert rc == 1 and "on chain:  BROKEN" in out, more
+    publications.write_text("".join(json.dumps({**p, "medium": "eip155:" + "9" * 5000}) + "\n" for p in published))
+    rc, out = _run(read)
+    assert rc == 1 and "isn't an EVM chain" in out and "the node can't be read" not in out
+    node.close()
+
+
+def test_a_publications_node_that_can_t_be_reached_is_a_check_that_couldn_t_run(tmp_path):
+    """Exit 2, not 1: nothing is known to be wrong with the publications. Catches an outage read as a broken record,
+    and one that passes."""
+    from support.publications import PUBLISHER
+    from support.rpc_node import down_url
+
+    argv, _, _ = _published(tmp_path)
+    rc, out = _run([*argv, "--publisher", PUBLISHER, "--publications-node", down_url()])
+    assert rc == 2 and "on chain:  not read" in out and "BROKEN" not in out
 
 
 def test_verify_one_chain_per_key_refuses_a_second_chain_under_a_key(tmp_path):

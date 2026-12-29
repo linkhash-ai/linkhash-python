@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
-from ..._adapters._install import pip
+from ..._internal._install import pip
 
 if TYPE_CHECKING:
     from ap2.sdk.mandate import MandateClient

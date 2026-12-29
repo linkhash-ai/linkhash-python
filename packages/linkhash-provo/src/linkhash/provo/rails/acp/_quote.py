@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..._adapters._quote import acheckout_quote, checkout_quote
-from ..._adapters.block._payment import quoting
+from ..._internal._quote import acheckout_quote, checkout_quote
+from ..._internal.block._payment import quoting
 from ._common import ATTACHMENT, RAIL
 from ._outcome import _offer
 

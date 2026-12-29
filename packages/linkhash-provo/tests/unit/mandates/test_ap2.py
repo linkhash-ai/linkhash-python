@@ -9,6 +9,7 @@ import contextlib
 import json
 import sys
 import time
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -16,7 +17,7 @@ pytest.importorskip("ap2", reason="install with: uv run --group ap2 ...")
 
 from jwcrypto.jwk import JWK
 from linkhash.core import canonicalize
-from support.ap2_bank import AGENT, BANK, amount_range, budget, issue, jwk, payees, recurrence
+from support.ap2_bank import AGENT, BANK, amount_range, budget, issue, jwk, payees, recurrence, reference
 from support.ucp_ap2 import (
     CREDENTIAL_PROVIDER,
     SIGNER,
@@ -61,8 +62,12 @@ def test_a_checkout_within_the_mandate():
 
 
 def test_over_the_mandate_nothing_is_written_or_sent():
+    """Your policy allowed it and held its amount, then the mandate refused: nothing is sent, and the policy gets the
+    amount back. Catches each refusal shrinking the policy's budget for good."""
     b = SignedBusiness(30000)
-    p, sent, _, m = buy(b, issue(amount_range(100)))
+    limits = policy(policy_id="agent", budget={"USD": "1000"}, receipts=[])
+    p, sent, _, m = buy(b, issue(amount_range(100)), limits=limits)
+    assert limits.held == {} and limits.left == {"USD": "1000"}
     assert "exceeds maximum" in sent["refused"] and "checkout_mandate" not in sent and b.completes == 0
     r = d(p)
     assert r["outcome"]["status"] == "policy_blocked" and r["verdict"]["kind"] == "deny"
@@ -83,15 +88,37 @@ def test_the_budget_counts_past_receipts_at_what_they_charged():
     assert third.receipt.status == "settled" and m.spent == {"amount": "500", "currency": "USD"} and m.uses == 2
 
 
-def test_an_unresolved_payment_counts_at_its_maximum():
+def test_a_payment_mandate_that_names_its_checkout_mandate_pays_under_that_one_only():
+    """AP2's payment.reference. Catches every payment under such a mandate refused, one paid with another checkout
+    mandate or none beside it, and a chain said to break a limit its receipts can't show."""
+    named = checkout_mandate("trip-shop")
+    token = issue(amount_range(500), reference(named))
+    p, _, _, m = buy(SignedBusiness(30000), token, checkout=named)
+    assert d(p)["outcome"]["status"] == "settled" and m.uses == 1
+    [report] = check_chain([d(p)], issuer_keys=bank_public())
+    assert report.ok and "PaymentReference" not in report.checked and "AmountRange" in report.checked
+    other, sent, _, m = buy(SignedBusiness(30000), token, checkout=checkout_mandate("trip-shop", "another-shop"))
+    assert d(other)["outcome"]["status"] == "policy_blocked" and m.uses == 0
+    assert "PaymentReference mismatch" in sent["refused"]
+
+
+@pytest.mark.parametrize(
+    "mode, status",
+    [("lost", "settlement_unknown"), ("async", "pending")],  # no reply came back; the business is still completing it
+)
+def test_an_unresolved_payment_counts_at_its_maximum(mode, status):
+    """Catches a payment that may have charged counted as nothing, by the mandate before the next payment or by
+    check_chain() afterwards."""
     token = issue(budget(500))
-    lost = SignedBusiness(30000)
-    lost.mode = "lost"  # complete reached the business; no reply came back
-    p, *_ = buy(lost, token)
+    business = SignedBusiness(30000)
+    business.mode = mode
+    p, *_ = buy(business, token)
     assert p.receipt is not None
-    assert p.receipt.status == "settlement_unknown"
+    assert p.receipt.status == status
     with mandate(token, issuer_key=BANK, agent_key=AGENT, receipts=[d(p)]) as m:
-        assert m.spent == {"amount": "300", "currency": "USD"}  # at the most it may have charged
+        assert m.spent == {"amount": "300", "currency": "USD"} and m.uses == 1  # at the most it may have charged
+    [report] = check_chain([d(p)], issuer_keys=bank_public())
+    assert report.spent == {"amount": "300", "currency": "USD"} and report.uses == 1
 
 
 def test_the_payee_is_the_checkout_s_merchant():
@@ -171,33 +198,33 @@ def test_while_the_payment_runs_what_was_decided_carries_the_closed_mandate():
     assert p.receipt.status == "settled" and seen == intent and seen["mandate"] == sent["payment_mandate"]
 
 
-def test_a_receipt_the_mandate_can_t_count_still_lets_every_policy_give_its_hold_back():
-    """At the block's end the mandate counts first. A receipt it can't count (the business completed in EUR the
-    checkout decided in USD) raises, rather than undercount, and the policy after it still gives its hold back: else
-    the hold stayed for good, the policy's limits shrank, and that idempotency key was refused from then on."""
+def test_an_order_completed_in_another_currency_counts_toward_the_mandate_at_what_was_decided():
+    """The business completed in EUR the checkout decided in USD. Catches it left out of the mandate and the limits,
+    and a hold that stays for good."""
     b = SignedBusiness(30000)
     b.settles_in = "EUR"
-    limits = policy(policy_id="agent", max_per_day={"USD": "1000"}, receipts=[])
-    with pytest.raises(ValueError, match="EUR isn't the mandate's currency"):
-        buy(b, issue(budget(500)), limits=limits)
-    assert limits.held == {}  # given back
-    b.settles_in = None
-    p, *_ = buy(b, issue(budget(500)), limits=limits)  # the same key pays again
-    assert p.receipt is not None
-    assert p.receipt.status == "settled"
+    limits = policy(policy_id="agent", budget={"USD": "1000"}, receipts=[])
+    p, *_ = buy(b, issue(budget(500)), limits=limits)
+    assert d(p)["outcome"]["status"] == "settled"
+    assert d(p)["amountSettled"] == {"amount": "300", "currency": "USD"}
+    assert limits.held == {} and limits.left == {"USD": "700"}
 
 
-def test_a_payment_resolved_later_keeps_its_mandate():
+def test_a_payment_resolved_later_keeps_its_mandate_and_counts_once():
     """A lost reply, resolved later from the business: the receipt that resolves it carries the same intent, its
-    mandate too, so the chain's mandate checks read it as the payment it resolves."""
-    lost = SignedBusiness(30000)
+    mandate too, so the chain's mandate checks read it as the payment it resolves. Catches one payment counted twice,
+    once lost and once resolved."""
+    token, lost = issue(budget(500)), SignedBusiness(30000)
     lost.mode = "lost"  # complete reached the business; no reply came back
-    p, *_ = buy(lost, issue(budget(500)))
+    p, *_ = buy(lost, token)
     assert p.receipt is not None
     assert p.receipt.status == "settlement_unknown"
     lost.state = "completed"
     done = present(ucp.resolve(p.receipt, prev_hash=p.receipt.receipt_hash, signer=SIGNER, http=shop(lost))).to_dict()
     assert done["outcome"]["status"] == "settled" and done["intent"] == d(p)["intent"] and done["intent"]["mandate"]
+    m = mandate(token, issuer_key=BANK, agent_key=AGENT, receipts=[d(p), done])
+    [report] = check_chain([d(p), done], issuer_keys=bank_public(), credits={})
+    assert m.spent == report.spent == {"amount": "300", "currency": "USD"} and m.uses == report.uses == 1
 
 
 def test_a_bad_mandate_is_refused_at_the_door():
@@ -205,6 +232,9 @@ def test_a_bad_mandate_is_refused_at_the_door():
         mandate(issue(amount_range(10), exp_in=-10), issuer_key=BANK, agent_key=AGENT).__enter__()
     with pytest.raises(ValueError, match="another key"):
         mandate(issue(amount_range(10), holder=jwk("someone-else")), issuer_key=BANK, agent_key=AGENT).__enter__()
+    with pytest.raises(ValueError, match="^this AP2 checkout mandate is bound to another key"):
+        theirs = checkout_mandate("trip-shop", holder=jwk("someone-else"))
+        mandate(issue(amount_range(10)), issuer_key=BANK, agent_key=AGENT, checkout_mandate=theirs)
     # what doesn't verify is a ValueError too, as documented: AP2's SDK raised its JWS library's error (signed by
     # someone other than the bank, or tampered with) or NotImplementedError (not an SD-JWT), which a caller catching
     # ValueError missed
@@ -228,6 +258,24 @@ def test_a_bad_mandate_is_refused_at_the_door():
     with pytest.raises(TypeError):  # nothing is converted: there's no currency map
         unknown: dict = {"currencies": {"USDC": "USD"}}  # as a dict: the type checker refuses the keyword too
         mandate(issue(budget(10)), issuer_key=BANK, agent_key=AGENT, **unknown).__enter__()
+
+
+@pytest.mark.parametrize("which, said", [("open", "the mandate"), ("checkout_open", "the checkout mandate")])
+def test_a_mandate_that_expires_after_it_is_made_pays_nothing_more(which, said):
+    """An agent keeps the object while the user's permission ends: the payment mandate's, or the checkout mandate's.
+    Catches expiry checked only when mandate() is called."""
+    b = SignedBusiness(1000)
+    m = mandate(issue(budget(500)), issuer_key=BANK, agent_key=AGENT, checkout_mandate=checkout_mandate(b.merchant))
+    http = shop(b, policy=policy(policy_id="agent", max_per_tx={"USD": "1000"}))
+    with (
+        pytest.raises(PolicyBlocked, match=f"ap2: {said} has expired"),
+        m,
+        payment(agent_name="a", idempotency_key="k", prev_hash=None) as p,
+    ):
+        c = http.post("/checkout-sessions", json={}).json()
+        getattr(m, which).exp = int(time.time()) - 1  # as if made a while ago: its end has passed since
+        complete_with(http, c, ucp.mandates(http, c, credential_provider=CREDENTIAL_PROVIDER))
+    assert d(p)["outcome"]["status"] == "policy_blocked" and b.completes == 0 and m.uses == 0 and m.held == {}
 
 
 # ---- only the calls that ask for it -----------------------------------------------------------------
@@ -531,6 +579,10 @@ def test_money_back_outside_provo_gives_the_budget_back_as_credits():
         assert m.spent == {"amount": "300", "currency": "USD"}  # the receipts alone: what was paid
     with mandate(token, issuer_key=BANK, agent_key=AGENT, receipts=[d(first)], credits=credits) as m:
         assert m.spent == {"amount": "200", "currency": "USD"} and m.uses == 1
+    second, *_ = buy(SignedBusiness(10000), token, key="k2")
+    credits = {present(second.receipt).receipt_id: {"amount": "400", "currency": "USD"}}  # more than it charged
+    m = mandate(token, issuer_key=BANK, agent_key=AGENT, receipts=[d(first), d(second)], credits=credits)
+    assert m.spent == {"amount": "300", "currency": "USD"}  # its own 100 back, and none of the first's
 
 
 # ---- afterwards: checking a chain against its mandates, from the receipts alone ----------------
@@ -613,6 +665,74 @@ def test_two_processes_that_lost_track_of_each_other_are_caught():
     back = {chain[1]["receiptId"]: {"amount": "100", "currency": "USD"}}  # 100 refunded on the second: explained
     [report] = check_chain(chain, issuer_keys=bank_public(), credits=back)
     assert report.ok and not report.flags
+
+
+def test_more_payments_than_the_mandate_allows_are_caught_afterwards():
+    """Two payments under a mandate for one, neither knowing of the other. Catches uses not counted along the
+    chain."""
+    chain, _ = chain_of(issue(amount_range(500), budget(1000), recurrence(1)), [1000, 1000], separately=True)
+    [report] = check_chain(chain, issuer_keys=bank_public())
+    assert not report.ok and report.uses == 2
+    [(rid, why)] = report.violations
+    assert rid == chain[1]["receiptId"] and "occurrences" in why
+
+
+def test_a_payment_to_someone_the_mandate_doesn_t_allow_is_caught_afterwards():
+    """An agent that signs, with its own keys, a closed mandate for a payee outside the mandate's list, skipping the
+    checks before paying. Catches a report that lists AllowedPayees as checked and never compares who was paid."""
+    from ap2.sdk.generated.payment_mandate import PaymentMandate
+    from ap2.sdk.mandate import MandateClient
+    from ap2.sdk.utils import compute_sha256_b64url
+
+    token = issue(payees("trip-shop"))
+    (r,), m = chain_of(token, [30000])
+    [report] = check_chain([r], issuer_keys=bank_public())
+    assert report.ok, report.violations
+    client = MandateClient()
+    hops = client.verify(
+        token=r["intent"]["mandate"], key_or_provider=lambda token: BANK, expected_aud=CREDENTIAL_PROVIDER
+    )
+    assert isinstance(hops, list)  # a chain verifies to its hops
+    elsewhere = PaymentMandate.model_validate({**hops[-1], "payee": {"id": "other-shop", "name": "Other Shop"}})
+    signed = client.present(
+        holder_key=AGENT,
+        mandate_token=token,
+        payloads=[elsewhere],
+        nonce=r["idempotencyKey"],
+        aud=CREDENTIAL_PROVIDER,
+    )
+    ref = f"ap2:{m.id}:{compute_sha256_b64url(client.get_closed_mandate_jwt(signed))}"
+    r["intent"] = {**r["intent"], "mandate": signed, "mandateRef": ref}
+    [report] = check_chain([r], issuer_keys=bank_public())
+    assert not report.ok and "AllowedPayees" in report.checked
+    [(rid, why)] = report.violations
+    assert rid == r["receiptId"] and "payee" in why.lower()
+
+
+def test_a_payment_that_names_a_made_up_mandate_is_caught():
+    """Two payments of 300 under a 500 budget, the second naming an id no mandate has, so that each counts alone.
+    Catches the id in mandateRef believed without hashing the mandate the receipt carries."""
+    chain, m = chain_of(issue(budget(500)), [30000, 30000], separately=True)
+    prefix, _, closed = chain[1]["intent"]["mandateRef"].split(":")
+    chain[1]["intent"]["mandateRef"] = f"{prefix}:{'A' * 43}:{closed}"
+    real, made_up = check_chain(chain, issuer_keys=bank_public(), credits={})
+    assert real.ok and real.mandate == m.id and real.count == 1
+    assert not made_up.ok and made_up.issuer is None
+    assert made_up.violations == [(chain[1]["receiptId"], "ap2: its mandate isn't the one its mandateRef names")]
+
+
+@pytest.mark.parametrize(
+    "seconds, why",
+    [(400, "ap2: paid after the mandate expired"), (-400, "ap2: paid before the mandate was issued")],
+)
+def test_a_payment_outside_the_mandate_s_dates_is_caught_afterwards(seconds, why):
+    """Catches a receipt made after the user's permission ended, or before it was given, that checks out."""
+    token = issue(budget(500), exp_in=300)
+    (r,), m = chain_of(token, [1000])
+    issued = datetime.fromtimestamp(present(m.open.iat), UTC)
+    r["timestamps"]["createdAt"] = (issued + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    [report] = check_chain([r], issuer_keys=bank_public())
+    assert not report.ok and (r["receiptId"], why) in report.violations
 
 
 def test_a_claimed_or_foreign_mandate_is_a_finding():
@@ -729,12 +849,20 @@ def test_pay_with_a_mandate_and_a_policy_pays_x402_by_the_policy(seller):
     assert seller.paid == 1
 
 
-def test_one_mandate_open_in_two_threads_holds_for_both():
+@pytest.mark.parametrize(
+    "limits_of, refusal, left",
+    [
+        (lambda: [budget(500)], "budget", {"amount": "200", "currency": "USD"}),
+        (lambda: [amount_range(500), budget(1000), recurrence(1)], "occurrences", {"amount": "700", "currency": "USD"}),
+    ],
+    ids=["the budget", "the last use"],
+)
+def test_one_mandate_open_in_two_threads_holds_for_both(limits_of, refusal, left):
     """Each bare thread opens the one mandate in its own context: a checkout it holds in one thread counts against
-    the other's, so together they can't spend past it."""
+    the other's, so together they can't spend past it, nor both take its last use, and what is left says so."""
     import threading
 
-    m = mandate(issue(budget(500)), issuer_key=BANK, agent_key=AGENT, checkout_mandate=checkout_mandate("trip-shop"))
+    m = mandate(issue(*limits_of()), issuer_key=BANK, agent_key=AGENT, checkout_mandate=checkout_mandate("trip-shop"))
     limits = policy(policy_id="agent", max_per_tx={"USD": "1000"})
     held, decided, seen = threading.Event(), threading.Event(), {}
 
@@ -742,7 +870,7 @@ def test_one_mandate_open_in_two_threads_holds_for_both():
         with m, payment(agent_name="trip-agent", idempotency_key="a", prev_hash=None):
             one = shop(SignedBusiness(30000), policy=limits)
             ucp.mandates(one, one.post("/checkout-sessions", json={}).json(), credential_provider=CREDENTIAL_PROVIDER)
-            seen["held"] = dict(m.held)
+            seen["held"], seen["left"] = dict(m.held), m.left
             held.set()  # 300 held while the other thread decides
             decided.wait(10)
 
@@ -752,7 +880,7 @@ def test_one_mandate_open_in_two_threads_holds_for_both():
             two = shop(SignedBusiness(30000), policy=limits)
             try:
                 c = two.post("/checkout-sessions", json={}).json()
-                ucp.mandates(two, c, credential_provider=CREDENTIAL_PROVIDER)  # 300 held + 300 > 500
+                ucp.mandates(two, c, credential_provider=CREDENTIAL_PROVIDER)  # 300 held + 300 > 500, or no use left
             except MandateViolation as e:
                 seen["refused"] = str(e)
         decided.set()
@@ -762,7 +890,8 @@ def test_one_mandate_open_in_two_threads_holds_for_both():
         t.start()
     for t in threads:
         t.join(timeout=30)
-    assert seen["held"] == {"a": 30000} and "budget" in seen["refused"] and m.held == {}
+    assert seen["held"] == {"a": 30000} and seen["left"] == left
+    assert refusal in seen["refused"] and m.held == {}
 
 
 def _pay_signed(business, token, *, credential=None, provider=CREDENTIAL_PROVIDER):

@@ -34,7 +34,7 @@ Install these beside Provo itself ([Install](../getting-started.md#install)). An
 
 `provo.acp(cart=…, credential=…)` says two things:
 
-- `cart` is what to open, in the form ACP's create call takes.
+- `cart` is what to open, in the form ACP's create call takes. ACP requires `line_items`, `currency` and `capabilities` (what your agent supports, which may be `{}`).
 - `credential` is how to get the token. It is a step of yours, called a credential step.
 
 Here the step is `acp.delegate_payment`, which gets your payment provider's delegated token:
@@ -60,17 +60,26 @@ psp = acp.attach(signer, httpx.Client(base_url="https://psp.example"), policy=pr
 saved = Path("receipts.jsonl")
 receipts = [json.loads(line) for line in saved.read_text().splitlines()] if saved.exists() else []
 
-card = {  # the card to delegate, as ACP's delegate_payment takes it: sent to your provider, never recorded
+card = {  # the card to delegate, as ACP's delegate_payment takes it: its number is never recorded
     "type": "card",
     "card_number_type": "fpan",
     "number": "4242424242424242",
     "exp_month": "12",
     "exp_year": "2030",
+    "display_card_funding_type": "credit",
     "display_brand": "visa",
     "display_last4": "4242",
+    "metadata": {},
 }
-step = acp.delegate_payment(psp, payment_method=card, merchant_id="fare-shop")
-cart = {"line_items": [{"id": "fares", "quantity": 1}]}
+step = acp.delegate_payment(
+    psp,
+    payment_method=card,
+    merchant_id="fare-shop",
+    risk_signals=[{"type": "card_testing", "score": 1, "action": "authorized"}],  # your own assessment
+    metadata={},
+    payment_data={"handler_id": "card_tokenized"},  # the session's payment handler; its only one is named for you
+)
+cart = {"line_items": [{"id": "fares", "quantity": 1}], "currency": "usd", "capabilities": {}}
 q = provo.quote("https://shop.example/acp", rails=[shop], options=provo.acp(cart=cart, credential=step))
 print(q.status.value, q.offer["amount"], q.checkout)  # opens the session: its total is the offer
 
@@ -106,14 +115,14 @@ What `pay()` does, in its own `payment()` block:
 
 | Step | When | What it gives `complete` |
 |---|---|---|
-| `acp.delegate_payment(psp, payment_method=…, merchant_id=…)` | Your payment provider serves ACP's Delegated Payment | `{"instrument": {"type": "card", "credential": {"type": "spt", "token": …}}}`. The token comes from your provider's `/agentic_commerce/delegate_payment`. It may charge this session once (`reason: one_time`), for at most its total. `limit=` caps it lower, in minor units. It lasts 900 seconds unless `expires_in=` says otherwise |
+| `acp.delegate_payment(psp, payment_method=…, merchant_id=…)` | Your payment provider serves ACP's Delegated Payment | `{"instrument": {"type": "card", "credential": {"type": "spt", "token": …}}}`, with the payment handler's `handler_id`. The token comes from your provider's `/agentic_commerce/delegate_payment`. It may charge this session once (`reason: one_time`), for at most its total. `limit=` caps it lower, in minor units. It lasts 900 seconds unless `expires_in=` says otherwise |
 | `acp.issue_shared_payment_token(shop, key=…, payment_method="pm_…", merchant="profile_…")` | The merchant charges through Stripe | The same shape, with a Stripe shared payment token ([Paying a checkout through Stripe](#paying-a-checkout-through-stripe-acp-and-ucp)) |
 | Any function of yours | Anything else | Takes the session (a dict), returns complete's `payment_data` |
 
 `acp.delegate_payment` takes the client you attached for your provider, `psp` above.
 
 - **The allowance it asks for** becomes the receipt's `intent.maxMoney`. Your policies decide that allowance before it is asked for.
-- **What else it sends.** Extra fields you add go in the request (`billing_address=…`). `headers=` go with it, such as your provider's API key. `payment_data=` goes beside the instrument.
+- **What else it sends.** Extra fields you add go in the request. ACP requires `risk_signals=` and `metadata=`; `billing_address=` is optional. `headers=` go with it, such as your provider's API key. `payment_data=` goes beside the instrument. ACP requires a `handler_id` there, the id of one of the session's `capabilities.payment.handlers`. When the session has only one, Provo names it. When it has several, you choose.
 - **It sends a card's details,** so it is always your code, never a setting. It logs a warning each time, because Provo can't tell from a card's details whether the card is locked to a merchant ([Cards](cards.md)).
 
 ## From a config
@@ -142,7 +151,7 @@ rails = provo.setup(
 saved = Path("receipts.jsonl")
 receipts = [json.loads(line) for line in saved.read_text().splitlines()] if saved.exists() else []
 
-cart = {"line_items": [{"id": "fares", "quantity": 1}]}
+cart = {"line_items": [{"id": "fares", "quantity": 1}], "currency": "usd", "capabilities": {}}
 p = provo.pay(
     "https://shop.example/acp",
     rails=rails,
@@ -178,6 +187,7 @@ The same config as a file is `provo.json` ([The config: `provo.setup()`](../gett
 ```python
 import json
 import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -192,29 +202,46 @@ psp = attach(signer, httpx.Client(base_url="https://psp.example"), policy=NO_POL
 saved = Path("receipts.jsonl")
 receipts = [json.loads(line) for line in saved.read_text().splitlines()] if saved.exists() else []
 
+card = {  # the card to delegate, sent to your provider: its number is never recorded
+    "type": "card",
+    "card_number_type": "fpan",
+    "number": "4242424242424242",
+    "exp_month": "12",
+    "exp_year": "2030",
+    "display_card_funding_type": "credit",
+    "display_brand": "visa",
+    "display_last4": "4242",
+    "metadata": {},
+}
+
 with payment(
     agent_name="trip-agent",
     idempotency_key=f"trip-{len(receipts) + 1}",
     prev_hash=receipts[-1]["receiptHash"] if receipts else None,
 ) as p:
-    session = shop.post("/checkout_sessions", json={"line_items": [{"id": "fares", "quantity": 1}]}).json()
+    cart = {"line_items": [{"id": "fares", "quantity": 1}], "currency": "usd", "capabilities": {}}
+    session = shop.post("/checkout_sessions", json=cart).json()
     total = next(t["amount"] for t in session["totals"] if t["type"] == "total")
     token = psp.post(
         "/agentic_commerce/delegate_payment",
         json={
-            "payment_method": {"type": "card", "display_brand": "visa", "display_last4": "4242"},
+            "payment_method": card,
             "allowance": {
                 "reason": "one_time",
                 "max_amount": total,  # the most the token can charge: this becomes intent.maxMoney
                 "currency": session["currency"],
                 "checkout_session_id": session["id"],
                 "merchant_id": "fare-shop",
+                "expires_at": (datetime.now(UTC) + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ"),
             },
+            "risk_signals": [{"type": "card_testing", "score": 1, "action": "authorized"}],
+            "metadata": {},
         },
     ).json()["id"]
+    instrument = {"type": "card", "credential": {"type": "spt", "token": token}}
     shop.post(
         f"/checkout_sessions/{session['id']}/complete",
-        json={"payment_data": {"instrument": {"type": "card", "credential": {"type": "spt", "token": token}}}},
+        json={"payment_data": {"handler_id": "card_tokenized", "instrument": instrument}},
     )
 
 with saved.open("a") as f:
@@ -229,9 +256,11 @@ It prints `acp settled`.
 - **Where it's decided.** When you ask your provider for an allowance, your policies decide at that request, on its `max_amount`. Otherwise they decide at `complete`, on the session's total. ACP's own cap (`attach(…, max_amount_per_payment=…)`) is checked at the same points.
 - **The offer** is the total of the session that `complete` is for, as the block last fetched it. That is what your policies check. If the block fetched no session, the offer comes from `complete`'s reply.
 - **`intent.maxMoney`** is the delegated allowance's `max_amount` when the block asked for one. Otherwise it is the total.
-- **The idempotency key.** ACP requires an `Idempotency-Key` on `complete` and `cancel`. If your request has none, Provo sets it to the block's idempotency key, so a retry with the same key can't charge twice.
-- **One payment per block.** A second `complete` or `cancel` in the same block isn't sent (`provo.OnePaymentPerBlock`). A `complete` with no block open isn't sent either (`provo.NoPaymentBlock`).
-- **No receipt without a payment.** A block with no `complete` or `cancel` gives no receipt, since browsing isn't paying. Calls outside a block, other than `complete`, make none either.
+- **The idempotency key.** ACP requires an `Idempotency-Key` on every `POST`. If your request has none, Provo adds one. On `complete` and `cancel` it is the block's idempotency key, so a retry with the same key can't charge twice. On the others it is a new one each time, so two sessions opened with the same cart are two sessions.
+- **The API version.** ACP requires an `API-Version` on every request. If yours has none, Provo adds `2026-04-17`, the version it reads, on a client you attached and in `resolve()`. For a merchant on another version, set the header on your client.
+- **Your merchant's credentials.** ACP requires `Authorization: Bearer …` on every request. That is between you and the merchant, so set it on your client: `httpx.Client(headers={"Authorization": …})`.
+- **One payment per block.** After a `complete`, another `complete` or a `cancel` in the same block isn't sent (`provo.OnePaymentPerBlock`). After a `cancel`, a `complete` is still sent, and can charge. A `complete` with no block open isn't sent either (`provo.NoPaymentBlock`).
+- **No receipt without a payment.** A block with no `complete` or `cancel` gives no receipt, since browsing isn't paying. An allowance your policies or the cap stop is the exception. It gives a receipt: `policy_blocked` when refused, `pending` when a person must approve it, `failed` when the policy engine can't answer. Calls outside a block make none either, and a `complete` there isn't sent.
 
 ## What the receipt records
 
@@ -269,16 +298,17 @@ It prints `acp settled`.
 
 | What `complete` returned | Receipt |
 |---|---|
-| The session `completed`, with an order | `settled`: the order id and the session total; `reversible_window` (cards) |
+| The session `completed`, with an order | `settled`: the order id and the session total (the amount decided, when the reply gives no total or names another currency); `reversible_window` (cards) |
 | `authentication_required`, `requires_escalation`, or a `requires_3ds` message | `pending` (payer action: 3-D Secure or a handoff to the buyer) |
-| `complete_in_progress`, `in_progress`, `pending_approval` | `pending` (the merchant, or an approver) |
-| An error message (`payment_declined`, `out_of_stock`, …), `canceled`, `expired`, or a `4xx` error | `failed`: nothing was charged. A decline of a total over the allowance you delegated is `limit_exceeded` |
-| After `complete`, a status ACP's spec (2026-04-17) doesn't define | `settlement_unknown`: Provo can't tell whether the order was placed, so `resolve()` asks the merchant again |
-| No connection: `complete` raised `httpx.ConnectError` (or `ConnectTimeout`, `PoolTimeout`, `ProxyError`, `UnsupportedProtocol`) out of the block | `failed` (`rail_unavailable`, retry with the same key): it never reached the merchant |
-| A `5xx`, `409 idempotency_in_flight`, no reply, or a `2xx` whose body isn't a session | `settlement_unknown`: it may have charged |
-| `cancel`, answered with a `2xx` | `cancelled` |
+| `complete_in_progress`, `in_progress`, `pending_approval` | `pending` (`counterparty`: the merchant hasn't finished, or approved it, yet). It counts toward your spending limits until it's resolved |
+| An error message (`payment_declined`, `out_of_stock`, …), `canceled`, `expired`, or a `4xx` error other than those below | `failed`: nothing was charged. A decline of a total over the allowance you delegated is `limit_exceeded` |
+| After `complete`, a status ACP's spec (2026-04-17) doesn't define, or `completed` with no order, or with no total when the offer's amount isn't known either | `settlement_unknown`: Provo can't tell whether the order was placed, so `resolve()` asks the merchant again |
+| No connection: `complete` raised `httpx.ConnectError` (or `ConnectTimeout`, `PoolTimeout`, `ProxyError`, `UnsupportedProtocol`) out of the block, or inside `pay()` or `apay()` | `failed` (`rail_unavailable`, retry with the same key): it never reached the merchant |
+| A `5xx`, any `409` (such as `idempotency_in_flight`), a `4xx` whose `type` is `processing_error` or `service_unavailable`, no reply, or a `2xx` whose body isn't a session, or can't be read | `settlement_unknown`: it may have charged |
+| `cancel`, answered with the session `canceled` | `cancelled` |
+| `cancel`, answered otherwise: an error, or a session that isn't `canceled`, such as one whose order was already placed | `failed` (`validation_failed`): the merchant didn't confirm the cancel. The receipt of the `complete` says what was paid |
 
-A connection error you catch inside the block can't be told apart from a lost reply, so let it leave the block.
+A connection error you catch inside a block of your own can't be told apart from a lost reply, so let it leave the block.
 
 ## Quote, cancel and resolve
 
@@ -313,7 +343,8 @@ shop = acp.attach(signer, httpx.Client(base_url="https://shop.example/acp"), pol
 saved = Path("receipts.jsonl")
 receipts = [json.loads(line) for line in saved.read_text().splitlines()] if saved.exists() else []
 
-session = shop.post("/checkout_sessions", json={"line_items": [{"id": "fares", "quantity": 1}]}).json()  # no block
+cart = {"line_items": [{"id": "fares", "quantity": 1}], "currency": "usd", "capabilities": {}}
+session = shop.post("/checkout_sessions", json=cart).json()  # no block
 q = acp.quote(shop, session["id"])  # the session as it is now: nothing paid, no receipt
 print(q.status.value, q.offer["amount"])
 
@@ -390,7 +421,7 @@ settled ord_1 merchant_query
 ## Testing against ACP
 
 - **With no money:** use a merchant's own test endpoint. Stripe's shared payment tokens work in test mode, between two sandboxes. The agent's sandbox issues the token, and the merchant's sandbox charges it ([Paying a checkout through Stripe](#paying-a-checkout-through-stripe-acp-and-ucp)).
-- **Provo's own tests** pay a stand-in merchant that answers as ACP's spec says. They run offline, with real test-mode tokens, as this page's examples do. See [Tests](../contributing.md#tests), and the keys in [Setting up testnets and keys](../testnets.md).
+- **Provo's own tests** pay a stand-in merchant that answers as ACP's spec says. They run offline, as this page's examples do, with a stand-in for Stripe that makes up its tokens. The live tests, run only on request, use real test-mode tokens. See [Tests](../contributing.md#tests), and the keys in [Setting up testnets and keys](../testnets.md).
 
 ## Paying a checkout through Stripe: ACP and UCP
 
@@ -402,8 +433,8 @@ Both checkout rails can do this: ACP, and UCP through Stripe's payment handler (
 
 - **From and to.** The token is issued from a PaymentMethod on your account to the merchant's Stripe profile (`profile_…`). `key` is your Stripe secret or restricted key.
 - **How much.** At most the session's total. `limit=` caps it lower, in minor units. The policy the client was attached with decides that limit before the token is issued, as it decides a delegated allowance. The limit becomes the receipt's `intent.maxMoney`. The token itself is never recorded.
-- **How long.** `expires_in` seconds, 900 unless you say otherwise, rounded up to the whole minute.
-- **What it answers.** It returns complete's `payment_data`, `{"instrument": {"type": "card", "credential": {"type": "spt", "token": "spt_…"}}}`, with the other fields of `payment_data=` beside it. `base_url=` points it at Stripe's API somewhere else, such as a stand-in.
+- **How long.** `expires_in` seconds, 900 unless you say otherwise, rounded up to the whole minute. Issued through LinkHash's vault, which isn't open yet, it never lasts past the policy engine's approval, rounded up the same way.
+- **What it answers.** It returns complete's `payment_data`, `{"instrument": {"type": "card", "credential": {"type": "spt", "token": "spt_…"}}}`, with the other fields of `payment_data=` beside it. Provo adds the `handler_id` ACP requires when the session has one handler that is Stripe's. If it has several, give yours in `payment_data=`. `base_url=` points it at Stripe's API somewhere else, such as a stand-in.
 - **On UCP.** `ucp.issue_shared_payment_token` does the same for Stripe's handler. It issues to the profile the checkout's handler names, and returns the instrument's credential ([UCP](ucp.md)).
 
 **It is used only where the merchant's provider is Stripe.** The merchant's choice comes first, as the protocols have it.
@@ -434,8 +465,19 @@ psp = acp.attach(signer, httpx.Client(base_url="https://psp.example"), policy=pr
 stripe_token = acp.issue_shared_payment_token(
     shop, key=os.environ["STRIPE_TEST_KEY"], payment_method="pm_card_visa", merchant="profile_fare_shop"
 )
-card = {"type": "card", "display_brand": "visa", "display_last4": "4242"}
-delegate = acp.delegate_payment(psp, payment_method=card, merchant_id="fare-shop")
+card = {  # the card to delegate, sent to your provider: its number is never recorded
+    "type": "card",
+    "card_number_type": "fpan",
+    "number": "4242424242424242",
+    "exp_month": "12",
+    "exp_year": "2030",
+    "display_card_funding_type": "credit",
+    "display_brand": "visa",
+    "display_last4": "4242",
+    "metadata": {},
+}
+risk = [{"type": "card_testing", "score": 1, "action": "authorized"}]  # your own assessment
+delegate = acp.delegate_payment(psp, payment_method=card, merchant_id="fare-shop", risk_signals=risk, metadata={})
 
 
 def step(session):  # the merchant's provider first: Stripe's token where it's Stripe, or it names none
@@ -446,7 +488,7 @@ def step(session):  # the merchant's provider first: Stripe's token where it's S
 saved = Path("receipts.jsonl")
 receipts = [json.loads(line) for line in saved.read_text().splitlines()] if saved.exists() else []
 
-cart = {"line_items": [{"id": "fares", "quantity": 1}]}
+cart = {"line_items": [{"id": "fares", "quantity": 1}], "currency": "usd", "capabilities": {}}
 p = provo.pay(
     "https://shop.example/acp",
     rails=[shop],

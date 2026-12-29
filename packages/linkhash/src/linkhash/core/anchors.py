@@ -136,7 +136,7 @@ def _own_problem(a: object, keys: Mapping) -> str | None:
         return "anchorHash isn't the anchor's hash (it was edited)"
     key = keys.get(agent.get("keyFingerprint")) if isinstance(agent.get("keyFingerprint"), str) else None
     if key is None:
-        return f"no public key given for {str(agent.get('keyFingerprint'))[:80]}"
+        return f"no public key given for {str(agent.get('keyFingerprint'))[:80]!r}"
     if not verify_signature(key, hashed.encode("utf-8"), a.get("signature")):
         return "invalid signature"
     return None
@@ -147,11 +147,16 @@ def _in_order(anchors: Sequence[dict], starts: frozenset = frozenset()) -> list[
     or (error, anchorId) for a root two anchors link to, anchors that link in a circle, or an anchor whose
     predecessor isn't there."""
     after: dict[str, dict] = {}
+    linked: set[str] = set()  # each root an anchor links to, those in starts too: a second one is a fork
     for a in anchors:
-        if a["prevAnchorRoot"] in after and a["prevAnchorRoot"] != GENESIS:
+        before = a["prevAnchorRoot"]
+        if before == GENESIS:  # each chain's first anchor: there may be several chains
+            continue
+        if before in linked:
             return "two anchors link to the same one before them (a fork)", a.get("anchorId")
-        if a["prevAnchorRoot"] != GENESIS and a["prevAnchorRoot"] not in starts:
-            after[a["prevAnchorRoot"]] = a
+        linked.add(before)
+        if before not in starts:
+            after[before] = a
     chains, reached = [], 0
     for first in (a for a in anchors if a["prevAnchorRoot"] == GENESIS or a["prevAnchorRoot"] in starts):
         chain, node, walked = [], first, set()
@@ -177,8 +182,8 @@ def check_anchors(
 
     Each anchor must be unedited, signed by a key given, and linked to the anchor before it. Its window's records
     must all be there, in chain order, under its root. A chain's first anchor starts at the chain's first record,
-    and each next one right after the last. Run `verify()` on the records too: this doesn't check their own hashes,
-    signatures or links. Never raises.
+    and each next one right after the last. No record is covered twice. Run `verify()` on the records too: this
+    doesn't check their own hashes, signatures or links. Never raises.
 
     Args:
         records: Every record kept, in any order.
@@ -195,9 +200,10 @@ def check_anchors(
     keys = public_keys_by_fingerprint(public_keys)
     kept = [r for r in records if isinstance(r, dict)]
     given = list(anchors)
-    by_id = {r.get("receiptId"): r for r in kept}
-    following = {r.get("prevReceiptHash"): r for r in kept}
+    by_id = {i: r for r in kept if isinstance(i := r.get("receiptId"), str)}
+    following = {h: r for r in kept if isinstance(h := r.get("prevReceiptHash"), str)}
     counted: dict[str, int] = {"anchors": 0, "anchored": 0}
+    already: set[str] = set()  # the hash of each record an anchor checked so far covers
 
     def broken(error: str, where: object) -> AnchorReport:
         return AnchorReport(
@@ -222,15 +228,16 @@ def check_anchors(
             window, where = a["window"], a.get("anchorId")
             node = by_id.get(window["fromReceipt"])
             if node is None:
-                return broken(f"a record it covers is missing ({window['fromReceipt']})", where)
+                return broken(f"a record it covers is missing ({window['fromReceipt'][:80]!r})", where)
             follows = node.get("prevReceiptHash")
-            if follows != last_hash if last_hash is not None else follows not in earlier:
+            if follows != last_hash if last_hash is not None else str(follows) not in earlier:
                 return broken(
                     "its window doesn't start where the anchor before it ended (or at the chain's start)", where
                 )
             covered = [node]
             while len(covered) < window["count"]:
-                node = following.get(node.get("receiptHash"))
+                ended = node.get("receiptHash")
+                node = following.get(ended) if isinstance(ended, str) else None
                 if node is None:
                     return broken(
                         f"records it covers are missing: {len(covered)} of {window['count']} are there", where
@@ -240,6 +247,9 @@ def check_anchors(
                 return broken("its window doesn't end at the record it names", where)
             if any(type(r.get("receiptHash")) is not str for r in covered) or root(_leaves(covered)) != a["root"]:
                 return broken("its root isn't its window's (a record it covers was changed)", where)
+            if not already.isdisjoint(r["receiptHash"] for r in covered):
+                return broken("another anchor already covers its window's records", where)
+            already.update(r["receiptHash"] for r in covered)
             last_hash = covered[-1]["receiptHash"]
             counted["anchors"] += 1
             counted["anchored"] += window["count"]

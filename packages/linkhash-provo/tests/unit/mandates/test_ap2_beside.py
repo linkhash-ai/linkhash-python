@@ -118,6 +118,19 @@ def test_a_wrong_mandate_given_beside_fails_naming_its_receipt():
         check_chain(chain, issuer_keys=bank(), mandates={"rcpt_nowhere": beside[first]})
 
 
+def test_a_mandate_given_beside_that_isn_t_the_one_inside_is_caught():
+    """The receipt carries its own presentation and another payment's is given beside it: they can't both be its
+    own. Catches the one given silently ignored."""
+    chain, _, _ = bought(PlainPersonal(), issue(budget(3000)), [1000, 2000])
+    first, second = chain
+    rid, own, other = first["receiptId"], first["intent"]["mandate"], second["intent"]["mandate"]
+    [report] = check_chain(chain, issuer_keys=bank(), mandates={rid: own})
+    assert report.ok, report.violations
+    [report] = check_chain(chain, issuer_keys=bank(), mandates={rid: other})
+    assert not report.ok
+    assert report.violations == [(rid, "ap2: the mandate given beside it isn't the one it carries")]
+
+
 def test_a_mandate_neither_inside_nor_given_is_not_checked_and_still_verifies():
     """Kept beside and not given: no finding, and the report says its checks weren't run. Catches a receipt failed for
     keeping its mandate beside, or a pass that hides that nothing was checked."""

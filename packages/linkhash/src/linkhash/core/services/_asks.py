@@ -1,8 +1,8 @@
 """What became of an ask, by its id: an agent that was answered "ask" learning that a person has answered, so that
 it knows when to try its action again.
 
-The answer is a notice, not a permission. Nothing here acts or approves: the action is decided when it is tried
-again, where every cap is checked. So an agent that waits no longer than it can afford, sets the work aside and asks
+The answer is a notice, not a permission. Nothing here acts or approves: the engine decides the action when it is
+tried again. So an agent that waits no longer than it can afford, sets the work aside and asks
 again later (asked(), with no wait) loses nothing. A payment, its verdict or the ApprovalRequired that carries it
 is resolved to the id first.
 """
@@ -20,12 +20,12 @@ from ._connection import EngineConnection
 WAITING, APPROVED, REFUSED, LAPSED, USED = "waiting", "approved", "refused", "lapsed", "used"
 HELD_SECONDS = 60  # the longest the engine holds one call for a person's answer
 PAUSE_SECONDS = 2.0  # between two calls the engine didn't hold: too many were waiting, or it couldn't answer
-_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
 def checked(about: object) -> str:
     """Return an ask's id, or that of the decision that asked, as the engine is asked by it."""
-    if not isinstance(about, str) or not _ID.match(about):
+    if not isinstance(about, str) or not _ID.fullmatch(about):
         raise IntegrationError("that isn't an ask, nor an action the engine answered with one")
     return about
 

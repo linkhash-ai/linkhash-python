@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from ..._adapters._checkout import _unknown, _when
-from ..._adapters.block._receipts import fiat
+from ..._internal._checkout import _unknown, _when, currency, expiry, in_offer_s_currency
+from ..._internal.block._receipts import fiat
 from ...spec.models import Money
 from ...spec.outcome import ErrorCode, FinalityClass, Outcome, PendingReason, Stage, Status
 from ._common import MESSAGE_CODES, NOT_PLACED, PENDING, PENDING_WINDOW, _total
@@ -26,17 +26,21 @@ def session_outcome(s: dict, offer: dict | None, detail: dict) -> Outcome:
     """
     status = s.get("status")
     detail["sessionStatus"] = status
-    order = s.get("order") or {}
+    order = dict(s.get("order") or {})
+    if type(order.get("id")) is int:  # a number, which some shops' order ids are
+        order["id"] = str(order["id"])
     if order.get("id"):
         detail.update(orderId=order["id"], orderStatus=order.get("status"))
     if status == "completed" and order.get("id"):
         total = _total(s)
-        amount = Money(**fiat(total, s["currency"])) if total is not None and s.get("currency") else None
-        if amount is None and offer is not None:
-            amount = Money(**offer["amount"])
+        amount = in_offer_s_currency(
+            fiat(total, named) if total is not None and (named := currency(s)) else None, offer
+        )
+        if amount is None and offer is not None and offer.get("amount"):
+            amount = offer["amount"]
         if amount is None:
             return _unknown(ErrorCode.RAIL_UNAVAILABLE, "completed, but no total was given", order["id"])
-        return Outcome.settled(order["id"], amount, finality_class=FinalityClass.REVERSIBLE_WINDOW)
+        return Outcome.settled(order["id"], Money(**amount), finality_class=FinalityClass.REVERSIBLE_WINDOW)
     if status == "completed":
         return _unknown(ErrorCode.RAIL_UNAVAILABLE, "completed, but no order was returned")
     if status in PENDING:
@@ -96,14 +100,14 @@ def _pending(reason: PendingReason, action: str | None, s: dict) -> Outcome:
 
 
 def _offer(session: dict, detail: dict) -> dict | None:
-    total = _total(session)
-    if total is None or not session.get("currency"):
+    total, named = _total(session), currency(session)
+    if total is None or named is None:
         return None
-    detail.update(currency=session["currency"], totalMinor=total)
+    detail.update(currency=named, totalMinor=total)
     return {
-        "amount": fiat(total, session["currency"]),
+        "amount": fiat(total, named),
         "offerRef": session.get("id"),
-        "expires": session.get("expires_at"),
+        "expires": expiry(session),
         "network": None,  # a checkout settles on no network of its own: null in the receipt spec
         "payTo": detail.get("allowanceMerchantId"),
     }

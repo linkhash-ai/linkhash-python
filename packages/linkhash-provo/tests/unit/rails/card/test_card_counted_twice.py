@@ -9,6 +9,7 @@ import pytest
 
 stripe = pytest.importorskip("stripe", reason="install with: uv run --group rails ...")
 
+from linkhash.core import seal  # noqa: E402
 from support.stripe_issuing import FakeIssuing  # noqa: E402
 from support.values import present  # noqa: E402
 
@@ -99,3 +100,23 @@ def test_a_pending_purchase_resolved_by_its_own_charge_passes():
     resolved = present(resolve(hotel, prev_hash=hotel["receiptHash"], signer=SIGNER, stripe_client=client)).to_dict()
     assert resolved["outcome"]["status"] == "settled"
     assert _checked([hotel, resolved]).ok
+
+
+def test_the_last_of_many_charges_counted_twice_is_caught():
+    """Catches a long purchase's charges cut on its receipt, so that one past the cut could be counted again."""
+    issuing, client, cards = _setup()
+    issuing.script = "authorized"
+    cid = issuing.own_card(None)
+    with payment(agent_name="trip-agent", idempotency_key="hotel", prev_hash=None) as a:
+        cards.paying_with(cid, merchant="Example Hotel")
+        for _ in range(40):
+            issuing.charge(cid)
+    hotel = present(a.receipt).to_dict()
+    with payment(agent_name="trip-agent", idempotency_key="flight", prev_hash=hotel["receiptHash"]) as b:
+        cards.paying_with(cid, merchant="Example Air", keep_open=True)
+    waiting = present(b.receipt).to_dict()
+    # the flight's own chain says the hotel's last charge is its own, as a second agent counting it would
+    detail = {**waiting["railDetail"], "authorizationIds": issuing.auths[cid][-1]["id"]}
+    flight = seal({**waiting, "railDetail": detail}, hotel["receiptHash"], SIGNER)
+    report = _checked([hotel, flight])
+    assert not report.ok and "counted by two purchases" in present(report.error)

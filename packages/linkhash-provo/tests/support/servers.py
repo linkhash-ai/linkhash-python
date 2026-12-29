@@ -4,13 +4,29 @@ both. A stand-in that keeps its server in .server is Served: close() it when don
 
 from http.server import ThreadingHTTPServer
 from types import TracebackType
-from typing import Self
+from typing import Any, Self
 
 
 def stop(server: ThreadingHTTPServer) -> None:
     """End the server's loop and close its listening socket."""
     server.shutdown()
     server.server_close()
+
+
+class CountingServer(ThreadingHTTPServer):
+    """A server that counts its connections: accepted, all it has taken; ended, those that are over."""
+
+    def __init__(self, *given: Any) -> None:
+        super().__init__(*given)
+        self.accepted = self.ended = 0
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        self.accepted += 1
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request: Any) -> None:
+        super().shutdown_request(request)
+        self.ended += 1
 
 
 class Served:

@@ -54,6 +54,7 @@ RAIL_DETAIL_KEYS = frozenset(
 
 
 DEBUG_DETAIL_KEYS = frozenset({"errorMessage"})
+ID_LISTS = frozenset({"authorizationIds", "captureIds"})  # every charge of a purchase, however many
 
 
 @dataclass(kw_only=True)
@@ -144,6 +145,38 @@ class Charge:
     merchant_name: str | None = None
     merchant_category: str | None = None
     merchant_network_id: str | None = None
+
+
+def charge_ids(detail: dict) -> tuple[list[str], bool]:
+    """Return the ids of the charges (authorizations) a purchase's receipt names, and whether those are all of them.
+
+    linkhash-provo 0.1.0 cut the list at 256 characters, through an id: what's left of that id is no charge, so it's
+    left out. No whole list is that long: its ids are all of one length, and 257 is a prime number.
+
+    Args:
+        detail: The receipt's `railDetail`.
+    """
+    text = detail.get("authorizationIds") or ""
+    ids = [i for i in text.split(",") if i]
+    return (ids[:-1], False) if len(text) == 256 else (ids, True)
+
+
+def charges_named(receipt: dict) -> list[str]:
+    """Return the ids of every charge a receipt's purchase made, to read them again from the issuer.
+
+    Args:
+        receipt: A card receipt, as a dict.
+
+    Raises:
+        ValueError: The receipt records no card, or names only some of its charges.
+    """
+    detail = receipt.get("railDetail") or {}
+    if not detail.get("cardId"):
+        raise ValueError("this receipt records no card to read")
+    ids, every = charge_ids(detail)
+    if not every:
+        raise ValueError("this receipt names only some of its charges (linkhash-provo 0.1.0 cut a long list)")
+    return ids
 
 
 def _get(obj: Any, key: str) -> Any:

@@ -7,7 +7,7 @@
 
 Signed, linked receipts for agent payments.
 
-AI agents now pay on their own: for API calls, checkouts and cards. Provo gives each payment a receipt signed with your key and linked to the receipt before it. Anyone can check your receipts with only your public key, so an edited, forged or missing receipt shows.
+AI agents now pay on their own: for API calls, checkouts and cards. Provo gives each payment a receipt signed with your key and linked to the receipt before it. Anyone can check your receipts with only your public key, so a receipt that was edited, forged, or removed from before the newest shows.
 
 **It keeps nothing.** You keep the receipts, and pass the newest one's hash to the next payment.
 
@@ -18,17 +18,17 @@ AI agents now pay on their own: for API calls, checkouts and cards. Provo gives 
 - **One call for every rail.** A rail is one way an agent can pay. `provo.pay()` pays a 402 seller (x402, MPP), a checkout (ACP, UCP), a card at any merchant, or a payment channel. The user's AP2 mandates go to the same call, `mandates=`.
 - **One config.** `provo.setup("provo.json", policy=limits)` sets up every rail from one file, under your limits. Pass `provo.NO_POLICY` to pay with none. The config names where each key is, never the key ([Getting started](https://github.com/linkhash-ai/linkhash-python/blob/main/docs/getting-started.md)).
 - **Every attempt is a receipt.** Settled, failed, refused before signing, or unknown when a reply is lost. A refusal can come from your policy or from your x402 client's spend controls. A seller that can't be reached when it is first asked is no payment: there is no receipt, and `p.error` says why.
-- **Tamper-evident.** Each receipt's hash covers the previous receipt's hash. An edit, a forgery, a missing receipt (the first one too) or a fork shows.
+- **Tamper-evident.** Each receipt's hash covers the previous receipt's hash. An edit, a forgery, a fork, or a receipt missing from before the newest (the first one too) shows.
 - **Open formats.** Receipts use the outcome terms of [POV 1.0](https://github.com/linkhash-ai/linkhash-python/blob/main/specs/provo-outcome-vocabulary.md) and the receipt format [PRF 1.0](https://github.com/linkhash-ai/linkhash-python/blob/main/specs/provo-receipt-format.md), both specified in the repository.
-- **Your x402 client, unchanged.** Provo attaches to the official SDK's hooks, on requests or httpx (async), on EVM, Solana and TON. It never holds your payment key.
+- **Your x402 client, unchanged.** Provo attaches to the official SDK's hooks, on requests or httpx (async), on EVM, Solana and TON. It never holds the payment key of a client you attach. `provo.setup()` does read a key your config names, and signs with it in your process.
 - **Lost replies resolved from the chain** on EVM, Solana and TON, never by paying again.
 - **Payment channels, a receipt per money movement.** x402's batch settlement (EVM) and MPP's sessions get a receipt for the deposit, each request paid from it, each settlement, and what comes back, read from the chain ([batch settlement](https://github.com/linkhash-ai/linkhash-python/blob/main/docs/rails/x402.md#batch-settlement-a-payment-channel-a-receipt-per-money-movement)).
-- **Checked against the chain.** `check_on_chain` asks each network whether every settled receipt's transaction moved what it says, and lists transfers no receipt names. `check_refunds` looks up refunds and disputes on each rail, read-only ([checking receipts](https://github.com/linkhash-ai/linkhash-python/blob/main/docs/your-chain.md#checking-receipts), [refunds](https://github.com/linkhash-ai/linkhash-python/blob/main/docs/your-chain.md#money-that-came-back-refunds-and-disputes)).
-- **Your own limits, on every rail.** A `policy()` caps each payment, each day and in all, and which merchants, each limit in one currency. Give it once, where your rails are set up or attached. Over a limit, nothing is signed. Its decisions, and a token for each allow, are on the receipt ([your own limits](https://github.com/linkhash-ai/linkhash-python/blob/main/docs/limits.md)).
+- **Checked against the chain.** `check_on_chain` asks each network whether the transaction a settled receipt names moved what it says, and lists transfers no receipt names. `check_refunds` looks up refunds and disputes, read-only: on cards, UCP orders, and the ACP orders you pass it. x402 and MPP expose none ([checking receipts](https://github.com/linkhash-ai/linkhash-python/blob/main/docs/your-chain.md#checking-receipts), [refunds](https://github.com/linkhash-ai/linkhash-python/blob/main/docs/your-chain.md#money-that-came-back-refunds-and-disputes)).
+- **Your own limits, on every rail.** A `policy()` caps each payment, each day and in all, and which merchants, each limit in one currency. Give it once, where your rails are set up or attached. Over a limit, nothing is paid. Its decisions, and a token for each allow, are on the receipt ([your own limits](https://github.com/linkhash-ai/linkhash-python/blob/main/docs/limits.md)).
 - **The user's AP2 mandates, on the UCP checkouts that carry them.** AP2, the Agent Payments Protocol, carries the user's signed limits on what the agent may spend. Provo checks them after your policy, in the checkout's currency, with past spend counted from your receipts. Everywhere else your policy decides alone ([AP2 mandates](https://github.com/linkhash-ai/linkhash-python/blob/main/docs/mandates.md)).
 - **Built on [`linkhash`](https://github.com/linkhash-ai/linkhash-python/tree/main/packages/linkhash).** The linking, hashing and signing underneath are a package of their own, with nothing about payments in it. A receipt is one type of linked record ([Linked records](https://github.com/linkhash-ai/linkhash-python/blob/main/specs/linkhash-linked-records.md)).
 
-**Open library or hosted services.** This library keeps your limits and your keys in the agent's process. LinkHash's hosted policy engine and payments vault keep the decisions and the keys where the agent can't reach them: the engine signs each decision and can ask a person first, and the vault holds the payment keys and countersigns each payment. Moving to them takes their URL and an enrollment token from LinkHash, with nothing more to install: `policy(url=…, enrollment_token=…, instance_key=…, instrument=…)` and `vault(url=…, policy=…, instrument=…)` ([With LinkHash's services](https://github.com/linkhash-ai/linkhash-python/blob/main/docs/services.md)). Checking receipts never needs them. To use them, [join the waitlist](https://www.linkhash.ai/#join).
+**Open library or hosted services.** This library keeps your limits and your keys in the agent's process. LinkHash's hosted policy engine and payments vault, which aren't open yet, keep the decisions and the keys where the agent can't reach them: the engine signs each decision and can ask a person first, and the vault holds the payment keys and countersigns each payment. Once they open, moving to them takes their URL and an enrollment token from LinkHash, with nothing more to install: `policy(url=…, enrollment_token=…, instance_key=…, instrument=…)` and `vault(url=…, policy=…, instrument=…)` ([With LinkHash's services](https://github.com/linkhash-ai/linkhash-python/blob/main/docs/services.md)). Checking receipts never needs them. [Join the waitlist](https://www.linkhash.ai/#join) and we'll notify you when they're ready.
 
 ## Install
 
@@ -84,7 +84,7 @@ Before you run it, put your payer's key in `keys/evm.key`. `setup()` names any k
 (umask 077 && mkdir -p keys && python -c "from linkhash.provo import LocalSigner; print(LocalSigner.generate().seed().hex())" > keys/agent.seed)
 ```
 
-Then, in your program, two payments, the second linked to the first:
+Then, in your program, two payments, the second linked to the first. Replace `https://api.example.com/data` with a seller of yours that answers 402. The payer needs test USDC on Base Sepolia ([Testing on a testnet](https://github.com/linkhash-ai/linkhash-python/blob/main/docs/rails/x402.md#testing-on-a-testnet)):
 
 <!-- example:basics-setup -->
 ```python

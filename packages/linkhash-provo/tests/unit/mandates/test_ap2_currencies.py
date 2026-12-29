@@ -13,9 +13,17 @@ pytest.importorskip("ucp_sdk", reason="install with: uv run --group rails ...")
 pytest.importorskip("ap2", reason="install with: uv run --group ap2 ...")
 
 from jwcrypto.jwk import JWK  # noqa: E402
-from support.ap2_bank import AGENT, BANK, amount_range, budget, issue  # noqa: E402
+from support.ap2_bank import AGENT, BANK, amount_range, budget, issue, payees  # noqa: E402
 from support.sdks import needs  # noqa: E402
-from support.ucp_ap2 import CREDENTIAL_PROVIDER, SIGNER, CredentialProvider, SignedBusiness, checkout_mandate, shop_jwk  # noqa: E402
+from support.ucp_ap2 import (  # noqa: E402
+    CREDENTIAL_PROVIDER,
+    SIGNER,
+    CredentialProvider,
+    SignedBusiness,
+    buy,
+    checkout_mandate,
+    shop_jwk,
+)
 
 from linkhash import provo  # noqa: E402
 from linkhash.provo import NO_POLICY, PolicyBlocked, payment, policy  # noqa: E402
@@ -85,7 +93,29 @@ def test_a_mandate_in_a_token_is_refused_when_it_s_made(token):
             mandate(issue(limit), issuer_key=BANK, agent_key=AGENT)
 
 
+def test_a_receipt_in_another_currency_isn_t_counted_as_the_mandate_s():
+    """A receipt made under a USD mandate that says EUR was charged. Catches 300 EUR counted as 300 USD, or as
+    nothing: mandate() won't start from a total it can't tell, and check_chain() reports the receipt."""
+    token = issue(budget(500))
+    p, *_ = buy(SignedBusiness(30000), token)
+    r = {**d(p), "amountSettled": {"amount": "300", "currency": "EUR"}}
+    why = "ap2: EUR isn't the mandate's currency (USD): nothing is converted"
+    with pytest.raises(ValueError) as e:
+        mandate(token, issuer_key=BANK, agent_key=AGENT, receipts=[r])
+    assert str(e.value) == f"receipt {r['receiptId']}: {why}"
+    [report] = check_chain([r], issuer_keys=JWK.from_json(BANK.export_public()))
+    assert not report.ok and report.violations == [(r["receiptId"], why)]
+
+
 def test_one_mandate_per_currency():
+    """Catches two mandates open that would both decide a payment, one of them never asked: two in a currency, or one
+    with no money limit, which counts every currency, beside any other."""
+    with (
+        pytest.raises(ValueError, match="count every currency"),
+        mandate(issue(payees("trip-shop")), issuer_key=BANK, agent_key=AGENT),
+        in_("USD"),
+    ):
+        pass
     with pytest.raises(ValueError, match="two mandates count USD"), in_("USD"), in_("USD"):
         pass
     with in_("USD"), in_("EUR"):  # two currencies: each its own

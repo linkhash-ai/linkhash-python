@@ -11,7 +11,8 @@ if TYPE_CHECKING:
 def every_rail_checks() -> list[ChainChecks]:
     """Each rail's checks: x402's, MPP's, ACP's, UCP's and the card rail's.
 
-    Each skips the other rails' receipts, and none needs its rail's SDK. They are imported here, when first asked
+    Each skips the other rails' receipts, and none needs its rail's SDK, except to check a payment channel's
+    vouchers. They are imported here, when first asked
     for, since the rails are built on the spec and not the other way round.
     """
     from ..rails.acp import ACPChecks

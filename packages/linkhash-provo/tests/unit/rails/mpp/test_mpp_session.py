@@ -19,7 +19,7 @@ pytest.importorskip("mpp", reason="install with: uv run --group rails ...")
 from support.mpp_session import CHAIN, SessionSeller, TempoNode, manager
 from support.values import present
 
-from linkhash.provo import NO_POLICY, LocalSigner, NoPaymentBlock, OnePaymentPerBlock, payment, seal, verify
+from linkhash.provo import NO_POLICY, LocalSigner, NoPaymentBlock, OnePaymentPerBlock, payment, policy, seal, verify
 from linkhash.provo.rails.mpp import MPPChecks, MPPConfig, attach, resolve_session, session_transport
 
 SIGNER = LocalSigner(bytes(range(32)))
@@ -125,6 +125,8 @@ def test_a_session_from_open_to_close(shop):
     assert first_settlement["railDetail"]["resolvesReceiptId"] == rs[3]["receiptId"]  # names the last it covers
     assert first_settlement["idempotencyKey"] == "route-2"  # and keeps its key, as a resolution does
     assert close_settlement["railDetail"]["resolvesReceiptId"] == rs[9]["receiptId"]
+    # what the requests each covers were for, by their offers
+    assert [r["offer"]["amount"]["amount"] for r in (first_settlement, close_settlement)] == ["0.03", "0.04"]
     assert "resolvesReceiptId" not in rs[11]["railDetail"]  # every request was settled: the release resolves none
     assert [r["anomalies"] for r in rs] == [None] * len(rs)
     assert {r["railDetail"]["channelId"] for r in rs} == {rs[0]["railDetail"]["channelId"]}
@@ -490,3 +492,221 @@ def test_two_apay_calls_at_once_on_one_session_pay_once_and_refuse_the_other_wit
     assert refused.receipts == []
     assert seller.served == 1  # the seller saw one paid request
     assert verify(list(map(d, paid.receipts)), [SIGNER.public_key()], checks=[MPPChecks()]).ok
+
+
+@pytest.mark.parametrize("says", [None, {"txHash": 1.5}])
+def test_a_deposit_refused_then_retried_under_a_policy_verifies(shop, says):
+    """The first challenge was stale, and pympp pays the fresh one. Catches a receipt whose challenge isn't its offer's,
+    and none at all when the second answer can't be read."""
+    node, seller = shop
+    seller.stale, seller.says = 1, says
+    rules = policy(policy_id="p", budget={"pathUSD": "1"}, receipts=[])
+    saved: list = []
+
+    async def go():
+        async with manager(session_transport(SIGNER, policy=rules), node) as m:
+            await buy(m, seller.url, saved, "k1")
+            seller.says = None
+
+    asyncio.run(go())
+    assert [d(r)["outcome"]["status"] for r in saved] == [
+        "escrowed" if says is None else "settlement_unknown",
+        "pending",
+    ]
+    report = verify([d(r) for r in saved], [SIGNER.public_key()])
+    assert report.ok, report.error
+    assert rules.left == {"pathUSD": "0.95"}
+
+
+@pytest.mark.parametrize(
+    "terms",
+    [
+        {"recipient": "0x" + "99" * 20},
+        {"suggested": "500000"},  # ten times the deposit the policies allowed
+        {"currency": "0x20c000000000000000000000b9537d11c60e8b50"},  # USDC on Tempo, for pathUSD
+        {"chain": 4217},  # Tempo's mainnet, for its testnet
+    ],
+    ids=["payee", "amount", "token", "network"],
+)
+def test_a_retried_deposit_on_other_terms_than_were_decided_isn_t_sent(shop, terms):
+    """The policies are asked once, about the first challenge's deposit. Catches a seller that calls it stale and asks
+    for more, or for a deposit to another payee, in another token or on another network, in its second challenge."""
+    node, seller = shop
+    seller.stale = 1
+    rules = policy(policy_id="p", budget={"pathUSD": "1"}, max_per_tx={"pathUSD": "0.05"}, receipts=[])
+    saved: list = []
+
+    def swap():
+        for name, value in terms.items():
+            setattr(seller, name, value)
+        node.chain = seller.chain
+
+    seller.on_stale = swap
+
+    async def go():
+        async with manager(session_transport(SIGNER, policy=rules), node, any_chain=True) as m:
+            await buy(m, seller.url, saved, "k1", raises=Exception)
+
+    asyncio.run(go())
+    assert seller.channels == {}
+    assert [d(r)["outcome"]["status"] for r in saved] == ["failed"] and rules.left == {"pathUSD": "1"}
+
+
+def test_a_second_deposit_in_one_block_isn_t_sent(shop):
+    """A block's policies are asked about one deposit. Catches a top-up sent in the block that opened the channel, which
+    nothing decided and no limit counts."""
+    node, seller = shop
+    rules = policy(policy_id="p", budget={"pathUSD": "1"}, receipts=[])
+
+    async def go():
+        async with manager(session_transport(SIGNER, policy=rules), node, max_deposit="0.1") as m:
+            with payment(agent_name="route-agent", idempotency_key="k1", prev_hash=None) as p:
+                await m.fetch(seller.url)
+                with pytest.raises(RuntimeError, match="403"):  # pympp's wording of a top-up that wasn't taken
+                    await m.top_up("0.02")
+            return p.receipts
+
+    receipts = asyncio.run(go())
+    assert [c["deposit"] for c in seller.channels.values()] == [50000]
+    assert summary(receipts) == [("escrowed", "open", "0.05"), ("pending", "open", "0.01")]
+    assert rules.left == {"pathUSD": "0.95"}
+
+
+# ---- what the chain shows of a session ----------------------------------------------------
+
+
+def _pay(shop, requests, *, saved, then=lambda m: None):
+    """That many paid requests on one new channel, then then(manager), leaving the channel open."""
+    node, seller = shop
+
+    async def go():
+        async with manager(session_transport(SIGNER, policy=NO_POLICY), node, max_deposit="0.1") as m:
+            for i in range(requests):
+                await buy(m, seller.url, saved, f"route-{i}", raises=Exception)
+            done = then(m)
+            if done is not None:
+                await done
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("mode", ["unheard", "reopened"])
+def test_a_deposit_the_seller_took_without_saying_so_is_found_on_chain(shop, mode):
+    """The deposit moved into escrow, but its reply never came, or was another 402 that names the channel as open.
+    Catches it recorded as failed (nothing moved), or left unknown once the chain shows it."""
+    node, seller = shop
+    seller.mode = mode
+    saved: list = []
+    _pay(shop, 1, saved=saved)
+    assert summary(saved)[0] == ("settlement_unknown", "open", "0.05")
+    found = resolve(saved, node)
+    assert summary(found) == [("escrowed", "open", "0.05")]
+    deposit = d(found[0])
+    assert deposit["railDetail"]["resolvesReceiptId"] == d(saved[0])["receiptId"]
+    assert deposit["railReference"] == node.logs[0]["transactionHash"]
+    assert verify(list(map(d, [*saved, *found])), [SIGNER.public_key()], checks=[MPPChecks()]).ok
+
+
+def test_a_settlement_many_blocks_after_the_deposit_is_found(shop):
+    """A node gives so many blocks of logs at a time (log_range). Catches only the first of them read, so that a
+    settlement after it is never recorded."""
+    node, seller = shop
+    saved: list = []
+
+    def later(m):
+        node.block += 25
+        seller.settle(m.channel_id)
+
+    _pay(shop, 1, saved=saved, then=later)
+    config = MPPConfig(rpc={CHAIN: node.url}, log_range=10)
+    found = resolve_session(saved, prev_hash=head(saved), signer=SIGNER, config=config)
+    assert summary(found) == [("settled", "settle", "0.01")]
+
+
+def test_a_settlement_the_chain_took_back_isn_t_recorded(shop):
+    """A node marks a log as removed when its block left the chain. Catches it recorded as money the seller got."""
+    node, seller = shop
+    saved: list = []
+    _pay(shop, 1, saved=saved, then=lambda m: seller.settle(m.channel_id) and None)
+    node.logs[-1]["removed"] = True
+    assert resolve(saved, node) == []
+
+
+def test_a_close_that_leaves_a_request_unsettled_resolves_it(shop):
+    """The seller took two requests and settled one: the rest of the deposit came back, the second request's with it.
+    Catches a release that doesn't say which request it ends, so that it stays open forever."""
+    node, seller = shop
+    saved: list = []
+
+    def close(m):
+        seller.channels[m.channel_id.lower()]["spent"] = 10000  # by its books, one request
+        return m.close()
+
+    _pay(shop, 2, saved=saved, then=close)
+    found = resolve(saved, node)
+    assert summary(found) == [("settled", "close", "0.01"), ("released", "close", "0.04")]
+    settled, released = map(d, found)
+    first, second = [d(r) for r in saved if d(r)["outcome"]["status"] == "pending"]
+    assert settled["railDetail"]["resolvesReceiptId"] == first["receiptId"]
+    assert released["railDetail"]["resolvesReceiptId"] == second["receiptId"]
+    assert released["idempotencyKey"] == second["idempotencyKey"]
+    assert verify(list(map(d, [*saved, *found])), [SIGNER.public_key()], checks=[MPPChecks()]).ok
+
+
+def test_a_settlement_of_requests_no_receipt_records_is_still_recorded(shop):
+    """An agent that stopped before it saved a request's receipt: the seller still settles it. Catches money that left
+    the escrow with no receipt, or a receipt that says it resolves one it doesn't."""
+    node, seller = shop
+    saved: list = []
+
+    async def go():
+        async with manager(session_transport(SIGNER, policy=NO_POLICY), node, max_deposit="0.1") as m:
+            await buy(m, seller.url, saved, "route-0")
+            seller.settle(m.channel_id)
+            saved.extend(resolve(saved, node))
+            await buy(m, seller.url, [], "route-1")  # its receipt is lost
+            seller.settle(m.channel_id)
+
+    asyncio.run(go())
+    found = resolve(saved, node)
+    assert summary(found) == [("settled", "settle", "0.01")]
+    assert "resolvesReceiptId" not in d(found[0])["railDetail"] and d(found[0])["railDetail"]["settledTotal"] == "20000"
+    assert verify(list(map(d, [*saved, *found])), [SIGNER.public_key()], checks=[MPPChecks()]).ok
+
+
+def test_a_cheaper_request_after_a_lost_one_keeps_the_chain_whole(shop):
+    node, seller = shop
+    saved: list = []
+
+    async def go():
+        async with manager(session_transport(SIGNER, policy=NO_POLICY), node) as m:
+            await buy(m, seller.url, saved, "k1")
+            seller.mode = "error"
+            await buy(m, seller.url, saved, "k2", raises=Exception)
+            seller.mode, seller.price = "ok", "5000"
+            await buy(m, seller.url, saved, "k3", raises=Exception)
+
+    asyncio.run(go())
+    assert len(saved) == 4
+    report = verify([d(r) for r in saved], [SIGNER.public_key()])
+    assert report.ok, report.error
+
+
+@pytest.mark.parametrize("said", ["0.01", "", "20000.0", "0x4e20", "x", [1]])
+def test_an_odd_accepted_total_doesn_t_break_the_chain(shop, said):
+    """The seller's word may be anything, and verify() reads only its own total as one that must be a number."""
+    node, seller = shop
+    saved: list = []
+
+    async def go():
+        async with manager(session_transport(SIGNER, policy=NO_POLICY), node) as m:
+            await buy(m, seller.url, saved, "k1")
+            seller.says = {"acceptedCumulative": said}
+            await buy(m, seller.url, saved, "k2", raises=Exception)  # pympp raises when it can't read it
+            seller.says = None
+            await buy(m, seller.url, saved, "k3")
+
+    asyncio.run(go())
+    assert len(saved) == 4
+    report = verify([d(r) for r in saved], [SIGNER.public_key()])
+    assert report.ok, report.error

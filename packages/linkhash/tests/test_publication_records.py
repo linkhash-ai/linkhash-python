@@ -5,7 +5,7 @@ import json
 
 from support.publication_tree import publish
 
-from linkhash.core.publication_records import SCHEMA, check_publications
+from linkhash.core.publication_records import check_publications
 from linkhash.core.publications import FIRST
 
 
@@ -24,7 +24,7 @@ def run(rounds: list[dict], start: int = 1, prev: str = FIRST) -> dict[tuple[str
         for key in chains:
             records[key].append(
                 {
-                    "schemaVersion": SCHEMA,
+                    "schemaVersion": "linkhash-publication/1.0",  # as the records already made say
                     "position": position,
                     "top": made.top,
                     "prevTop": prev,

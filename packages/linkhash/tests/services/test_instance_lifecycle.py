@@ -37,6 +37,20 @@ class Losing:
         return answer
 
 
+CERTIFICATE_SECONDS, PAST_HALF = 60, 31  # past half of it, and within the clock difference the stand-in allows
+
+
+class MovedClock:
+    """An instance's clock: the machine's, moved on by what a test lets pass. A certificate gets old without a wait
+    on a real one so short that a slow machine lets it lapse."""
+
+    def __init__(self):
+        self.ahead = 0
+
+    def __call__(self) -> float:
+        return time.time() + self.ahead
+
+
 @pytest.fixture
 def engine():
     served = EngineStandIn()
@@ -62,12 +76,13 @@ def test_a_jwt_naming_a_policy_the_group_no_longer_has_is_renewed_once(engine, t
 
 
 def test_a_key_whose_certificate_is_about_to_lapse_is_replaced(tmp_path):
-    engine = EngineStandIn(certificate_seconds=2)  # half of it left at once after the first request
+    engine = EngineStandIn(certificate_seconds=CERTIFICATE_SECONDS)
     try:
-        instance = Instance(engine.url, key_file=tmp_path / "i.json", enrollment_token=engine.token())
+        clock = MovedClock()
+        instance = Instance(engine.url, key_file=tmp_path / "i.json", enrollment_token=engine.token(), clock=clock)
         first = instance.identity["instanceFp"]
         assert first == instance.fingerprint and engine.instances() == [first]
-        time.sleep(1.1)
+        clock.ahead = PAST_HALF
         assert instance.identity["instanceFp"] == instance.fingerprint != first
         assert engine.instances() == [instance.fingerprint]
         again = instance.rotate()
@@ -78,14 +93,17 @@ def test_a_key_whose_certificate_is_about_to_lapse_is_replaced(tmp_path):
 
 def test_a_certificate_shorter_than_two_days_is_replaced_at_half_its_length_not_before_every_request(tmp_path):
     """Catches a key replaced whenever fewer than 24 hours are left: before every request, for a short certificate."""
-    engine = EngineStandIn(certificate_seconds=3)
+    engine = EngineStandIn(certificate_seconds=CERTIFICATE_SECONDS)
     network = Losing(engine.url)
     try:
-        instance = Instance(engine.url, key_file=tmp_path / "i.json", enrollment_token=engine.token(), send=network)
+        clock = MovedClock()
+        instance = Instance(
+            engine.url, key_file=tmp_path / "i.json", enrollment_token=engine.token(), send=network, clock=clock
+        )
         for _ in range(5):
             assert instance.request("GET", "/v1/instances/me")[0] == 200
         assert network.asked.count(ROTATE) == 0 and len(engine.instances()) == 1
-        time.sleep(1.6)  # past half of it
+        clock.ahead = PAST_HALF
         for _ in range(3):
             assert instance.request("GET", "/v1/instances/me")[0] == 200
         assert network.asked.count(ROTATE) == 1 and engine.instances() == [instance.fingerprint]
@@ -96,7 +114,7 @@ def test_a_certificate_shorter_than_two_days_is_replaced_at_half_its_length_not_
 def test_a_certificate_with_under_a_day_left_at_a_restart_is_replaced_then_and_its_successor_at_half(tmp_path):
     """A restarted instance renews with its key and can't tell how long the certificate was. Catches it taking what
     is left for the whole length: a certificate with hours left, not replaced until half of them had gone too."""
-    engine = EngineStandIn(certificate_seconds=4)
+    engine = EngineStandIn(certificate_seconds=CERTIFICATE_SECONDS)
     network = Losing(engine.url)
     try:
         before = Instance(engine.url, key_file=tmp_path / "i.json", enrollment_token=engine.token())
@@ -141,12 +159,15 @@ def test_a_replacement_lost_while_the_engine_went_quiet_is_finished_by_the_next_
 
 
 def test_a_replacement_the_engine_needs_before_a_request_is_finished_when_its_answer_is_lost(tmp_path):
-    engine = EngineStandIn(certificate_seconds=2)
+    engine = EngineStandIn(certificate_seconds=CERTIFICATE_SECONDS)
     network = Losing(engine.url)
     try:
-        instance = Instance(engine.url, key_file=tmp_path / "i.json", enrollment_token=engine.token(), send=network)
+        clock = MovedClock()
+        instance = Instance(
+            engine.url, key_file=tmp_path / "i.json", enrollment_token=engine.token(), send=network, clock=clock
+        )
         first = instance.identity["instanceFp"]
-        time.sleep(1.1)  # past half of its certificate
+        clock.ahead = PAST_HALF
         network.lose.add(ROTATE)
         for _ in range(3):
             assert instance.request("GET", "/v1/instances/me")[0] == 200

@@ -3,6 +3,7 @@ settlements pay the seller from it (settled), and the rest comes back (released)
 anomaly on money coming back, both as final for a resolution, and totals that count the deposit once:
 provo ledger's spent and held (a policy's are in tests/unit/policy); and a deposit whose reply was lost."""
 
+import decimal
 import io
 import json
 from contextlib import redirect_stdout
@@ -11,10 +12,11 @@ from decimal import Decimal
 import pytest
 
 from linkhash.provo import LocalSigner, seal, verify
+from linkhash.provo.rails.mpp import MPPChecks
 from linkhash.provo.spec.anomalies import compute_anomalies
 from linkhash.provo.spec.channels import inside_deposit, is_deposit
 from linkhash.provo.spec.models import Money
-from linkhash.provo.spec.outcome import FinalityClass, Outcome, PendingReason, Stage, Status
+from linkhash.provo.spec.outcome import ErrorCode, FinalityClass, Outcome, PendingReason, Stage, Status
 from linkhash.provo.spec.receipt import build
 from linkhash.provo.spec.resolution import ResolutionCheck
 
@@ -193,3 +195,50 @@ def test_a_channel_amount_that_isn_t_a_finite_decimal_is_an_error_not_a_crash(am
     settled["amountSettled"] = {**settled["amountSettled"], "amount": amount}
     found = check_chains([chain], label="mpp", mine=lambda d: "channelId" in d)
     assert found == (f"mpp: channel 0xchannel: {said}", "rcpt_5")
+
+
+def test_a_total_named_beside_a_failure_isn_t_taken_as_accepted():
+    """A 500 whose session receipt names the new total: the payer's SDK may go back to the old one and sign the same
+    again, so an honest chain holds two requests at one total."""
+    link = {"channelId": "0xchannel", "cumulativeAmount": "2", "acceptedCumulative": "2"}
+    lost = Outcome.settlement_unknown(ErrorCode.TIMEOUT, Stage.SETTLE)
+    first = receipt(1, lost, detail=link)
+    report = verify([first, receipt(2, promised(), prev=first["receiptHash"], detail=link)], [KEY.public_key()])
+    assert report.ok, report.error
+
+
+def test_a_channel_is_added_up_exactly_whatever_precision_the_host_set():
+    """Catches a channel that paid out more than its deposit, hidden by rounding to the host's decimal precision."""
+    link = {"intent": "session", "channelId": "0xchannel"}
+    deposit = receipt(1, Outcome.escrowed("0xopen", Money("1.0001", TOKEN)), price="1.0001", detail=link)
+    paid = Outcome.settled("0xsettle", Money("1.0004", TOKEN))
+    settle = receipt(2, paid, prev=deposit["receiptHash"], detail={**link, "logIndex": 1}, price="1.0004")
+    with decimal.localcontext(prec=4):
+        report = verify([deposit, settle], [KEY.public_key()], checks=[MPPChecks()])
+    assert not report.ok and "paid out 1.0004 USDC" in str(report.error)
+
+
+def settlements(*totals: int, currency: str = TOKEN) -> list[dict]:
+    """An MPP session's deposit of 1.00, then a settlement of 0.01 at each of these running totals."""
+    link = {"channelId": "0xchannel", "intent": "session"}
+    chain = [receipt(1, Outcome.escrowed("0xopen", Money("1.00", TOKEN)), price="1.00", detail=link)]
+    for n, total in enumerate(totals, 2):
+        paid = Outcome.settled(f"0xsettle{n}", Money("0.01", currency))
+        detail = {**link, "settledTotal": str(total)}
+        chain.append(receipt(n, paid, prev=chain[-1]["receiptHash"], detail=detail))
+    return chain
+
+
+def test_a_channel_s_settlements_only_add_up():
+    """A channel's running total only rises on chain. Catches a settlement shown at a total already passed."""
+    assert verify(settlements(10_000, 20_000), [KEY.public_key()]).ok
+    for totals, said in (((20_000, 10_000), "10000 after 20000"), ((10_000, 10_000), "10000 after 10000")):
+        report = verify(settlements(*totals), [KEY.public_key()])
+        assert not report.ok and report.broken_at == "rcpt_3"
+        assert report.error == f"mpp: channel 0xchannel: the settlements' running totals don't rise ({said})"
+
+
+def test_a_channel_settled_in_another_currency_than_its_deposit_is_refused():
+    """Catches amounts of two currencies added up against one deposit."""
+    report = verify(settlements(10_000, currency="EUR"), [KEY.public_key()])
+    assert not report.ok and report.error == "mpp: channel 0xchannel moves money in two currencies"
