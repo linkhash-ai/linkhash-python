@@ -216,7 +216,7 @@ mpp settled
 - **`attach()`'s options:**
   - `assets={address: (symbol, decimals)}`, for a token outside Provo's table. A challenge in a token whose decimals Provo doesn't know isn't paid.
   - `order_challenges` and `allowed_origins`, pympp's own, passed through.
-  - `vault=`, what `provo.vault()` made, to have a vault check each Tempo payment before pympp sends it.
+  - `vault=`, what `provo.vault()` made, to have LinkHash's hosted vault, which isn't open yet ([join the waitlist](https://www.linkhash.ai/#join)), check each Tempo payment before pympp sends it.
   - Any other keyword goes to the `httpx.AsyncClient`, such as `timeout=60`. The transport's own keywords (`verify`, `cert`, `http2`, `limits`, `proxy`, …) go to the transport under pympp's.
   - Or give your own `transport=` to send through, with those settings on it. Passing both raises `TypeError`.
 - **Connections from a config.** `provo.setup(…, connections=…)` gives each call's MPP client a transport that its `SellerConnections` lends, through `lent()`. Connections to sellers then stay open between calls. Without it, each call opens its own.

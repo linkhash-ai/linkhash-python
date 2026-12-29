@@ -487,7 +487,7 @@ True
 - **A replaced engine key still checks what it signed before.** A token by a key the engine retired checks only when it was issued before the retirement and lasts no longer than 300 seconds. A token by a key that leaked never checks.
 - **Only the engine's keys count.** An `enforce` decision whose token any other key issued, your own among them, fails. Whoever checks your receipts takes the engine's keys from the engine, not from you.
 
-**What it doesn't change.** An agent that still holds its wallet's key is stopped by the engine only in what goes through Provo. [What a local policy can't guarantee](#what-a-local-policy-cant-guarantee)'s first limit stands until a vault holds the keys, with `vault(url=…, policy=limits, …)` ([Your keys, and where they should live](production.md#your-keys-and-where-they-should-live)).
+**What it doesn't change.** An agent that still holds its wallet's key is stopped by the engine only in what goes through Provo. [What a local policy can't guarantee](#what-a-local-policy-cant-guarantee)'s first limit stands until LinkHash's hosted vault, which isn't open yet ([join the waitlist](https://www.linkhash.ai/#join)), holds the keys, with `vault(url=…, policy=limits, …)` ([Your keys, and where they should live](production.md#your-keys-and-where-they-should-live)).
 
 **When the engine asks a person.** A policy can ask for a person's approval, and `pay()` then raises `ApprovalRequired`. Nobody tells the agent when a person has answered, so the agent asks:
 

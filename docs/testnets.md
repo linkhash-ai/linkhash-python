@@ -132,7 +132,7 @@ The payer and seller are the `evm_payer` and `evm_seller` from [the wallet file]
    ```
 
    The script compiles `ProvoTestToken.sol`, which is OpenZeppelin's ERC-20 with permits. It deploys the token from `mezo_facilitator`, mints 1,000,000 PTUSD to `evm_payer`, and writes the token's address to `mezo_test_token.address`. Re-running it is safe.
-3. **For Mezo in PUSD, deploy a second token the same way.** PUSD is a USDC-shaped token with EIP-3009. A vault can sign for it, and x402's batch settlement deposits with it. The live tests don't need it:
+3. **For Mezo in PUSD, deploy a second token the same way.** PUSD is a USDC-shaped token with EIP-3009. x402's batch settlement deposits with it, and LinkHash's hosted vault can sign for it (it isn't open yet: [join the waitlist](https://www.linkhash.ai/#join)). The live tests don't need it:
 
    ```bash
    node scripts/mezo-testnet/setup-3009.js "$PROVO_TESTNET_WALLETS"
