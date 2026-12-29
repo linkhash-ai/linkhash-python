@@ -53,6 +53,7 @@ class _Host:
                 pass
 
             def answer(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))  # else Windows may drop the answer
                 host.keys.append(self.headers.get("X-API-Key"))
                 if host.to is not None and not self.path.startswith("/after"):
                     self.send_response(302)
