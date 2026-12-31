@@ -274,7 +274,7 @@ True
   - A rail whose SDK isn't installed raises `ImportError`, saying what to install. UCP's MCP SDK is the exception: it is asked for at the first checkout over MCP.
 - **What's set up.** `rails.list_rails()` names each rail Provo knows, `configured` or `unconfigured`, with the networks it pays on.
 
-**Every field, and `setup()`'s own arguments,** such as a signer of yours, request signatures, your own MCP client or LinkHash's hosted vault (it isn't open yet: [join the waitlist](https://www.linkhash.ai/#join)), are in the [Reference](reference.md#the-config-every-field).
+**Every field, and `setup()`'s own arguments,** such as a signer of yours, request signatures, your own MCP client or LinkHash's hosted vault (it is in early access: [join the waitlist](https://www.linkhash.ai/#join)), are in the [Reference](reference.md#the-config-every-field).
 
 **Sync and async.**
 
@@ -282,7 +282,7 @@ True
 - **The async client is made for each call.** x402's async client needs x402's `httpx` extra. It is made for each `await provo.apay(…)` or `await provo.aquote(…)` call, in that call's event loop, and closed when the call ends.
 - **`provo.pay(…)` and `provo.quote(…)` use async clients too.** With these rails, each call makes its own and runs them to completion, for MPP as for x402. Only a card has no async client. `rails.x402` is only for your own blocks. A sync app can also run each payment in its own `asyncio.run(...)`.
 - **Connections to the seller.** Each such call opens its own connections to the seller. To keep them open between calls, pass `setup(…, connections=…)`. That is a `provo.SellerConnections` of yours, whose `lent()` gives each call's client an httpx transport. The library keeps no pool.
-- **What `apay()` awaits.** For x402 and MPP charges, `apay()` awaits your receipt signer and receipt store when they have async methods, so the event loop keeps running meanwhile. With LinkHash's hosted services, which aren't open yet, it also awaits the policy engine, and for x402 the vault. An MPP payment waits for the vault on the loop, except by its Stripe method. Checkouts await the policy engine too. [Join the waitlist](https://www.linkhash.ai/#join) and we'll notify you when they're ready.
+- **What `apay()` awaits.** For x402 and MPP charges, `apay()` awaits your receipt signer and receipt store when they have async methods, so the event loop keeps running meanwhile. With LinkHash's hosted services, which are in early access, it also awaits the policy engine, and for x402 the vault. An MPP payment waits for the vault on the loop, except by its Stripe method. Checkouts await the policy engine too. [Join the waitlist](https://www.linkhash.ai/#join) to ask for access.
 
 What each rail takes is in [the rails](rails/README.md).
 

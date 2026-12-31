@@ -16,13 +16,13 @@ A rail is one way an agent can pay. Provo pays on five:
 
 **Provo keeps nothing.** You keep the receipts, and you pass the newest one's hash into the next payment ([Managing your chain](your-chain.md#managing-your-chain)).
 
-**Provo is open source and works on its own.** Provo is also built to work with three proprietary hosted services of LinkHash's, which aren't open yet:
+**Provo is open source and works on its own.** Provo is also built to work with three proprietary hosted services of LinkHash's, which are in early access:
 
 - a policy engine, which decides every agent's payments outside the agent, signs each decision, and can ask a person first;
 - a payments vault, which holds the payment keys away from the agent and countersigns each payment;
 - a pay API, which pays for a whole group of agents, with a ledger that keeps, anchors and publishes their receipts.
 
-None of them is needed to pay or to check receipts. [Join the waitlist](https://www.linkhash.ai/#join) and we'll notify you when they're ready.
+None of them is needed to pay or to check receipts. [Join the waitlist](https://www.linkhash.ai/#join) to ask for access.
 
 The library reaches the policy engine and the vault by their address alone, with nothing more to install. [With LinkHash's services](services.md) says what each adds, and what you have without it. Checking receipts never needs them.
 
@@ -44,7 +44,7 @@ Then the rest, when you need it:
 - **[Your own limits](limits.md):** a `policy()` caps what the agent pays, on every rail, each limit in one currency.
   - Give it once, where your rails are set up or attached (`setup(policy=…)`, `attach(policy=…)`). It decides every payment made through them.
   - [What a local policy can't guarantee](limits.md#what-a-local-policy-cant-guarantee) explains its limits while the keys are in the agent's process.
-  - With LinkHash's policy engine, which isn't open yet, the policy is the one the engine holds for your agent's group, made from its address: [`policy(url=…)`](limits.md#a-policy-engine-decides-policyurl).
+  - With LinkHash's policy engine, which is in early access, the policy is the one the engine holds for your agent's group, made from its address: [`policy(url=…)`](limits.md#a-policy-engine-decides-policyurl).
 - **[AP2 mandates](mandates.md):** the user's signed limits on what the agent may spend, under the Agent Payments Protocol. They decide only the UCP checkouts that carry them, after your policy. Everywhere else, your policy decides alone.
 - **[A merchant your agent finds](found-merchants.md):** paying a seller nobody set up in advance.
 - **[In production](production.md):** your keys, many instances, and connections to sellers.

@@ -11,7 +11,7 @@
   - `linkhash.provo`, at INFO: one line per receipt, with its id, rail, status, error code and message, amount and idempotency key.
   - `linkhash.provo`, as warnings: what Provo couldn't do, such as a hook that failed or a key file others can read.
   - `linkhash.provo`, at DEBUG: what each rail said that the receipt doesn't sign, such as a facilitator's message or a seller's problem detail.
-  - `linkhash.core`, the core library's logger, which holds the client of LinkHash's hosted services, the policy engine and the vault, which aren't open yet ([join the waitlist](https://www.linkhash.ai/#join)): at INFO, an instance's key made, its enrollment at a policy engine, and each replacement of its key. At DEBUG, each request a policy engine or a vault didn't answer, and why. It never logs a key, a token or a query string.
+  - `linkhash.core`, the core library's logger, which holds the client of LinkHash's hosted services, the policy engine and the vault, which are in early access ([join the waitlist](https://www.linkhash.ai/#join)): at INFO, an instance's key made, its enrollment at a policy engine, and each replacement of its key. At DEBUG, each request a policy engine or a vault didn't answer, and why. It never logs a key, a token or a query string.
   - `linkhash.provo`, for the policy engine and the vault: at INFO, who decides once `policy(url=…)` is made. As warnings, a payment made while the vault couldn't be reached, and a receipt the vault won't countersign, with why.
 
   `logging.getLogger("linkhash")` covers both loggers. With no logging configured, Python still prints their warnings to stderr, and nothing below a warning. The quickstart's payment, at INFO:

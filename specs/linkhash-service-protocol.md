@@ -9,8 +9,8 @@
 > **vault** holds the paying keys and signs only what the engine approved. This document is the wire protocol
 > between the client and both, precise enough to write a client from it alone.
 
-LinkHash's hosted policy engine and vault aren't open yet. [Join the waitlist](https://www.linkhash.ai/#join) and we'll
-notify you when they're ready.
+LinkHash's hosted policy engine and vault are in early access. [Join the waitlist](https://www.linkhash.ai/#join) to ask for
+access.
 
 The protocol is the same for every domain: an action is whatever a domain puts to the engine, and a capability is
 what the action is done with. Payments are the domain this document's examples and §14.6 describe. The open Python

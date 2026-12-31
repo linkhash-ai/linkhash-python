@@ -2,7 +2,7 @@
 
 Provo, this library, is open source and complete on its own. It pays on every rail, makes signed, linked receipts, applies your own limits, and checks any receipts given to it.
 
-The library is also built to work with three hosted services of LinkHash's. **They aren't open yet**: today you use the library alone. [Join the waitlist](https://www.linkhash.ai/#join) and we'll notify you when they're ready. They are proprietary and not in this repository. This page says what each will add, and what you have without it.
+The library is also built to work with three hosted services of LinkHash's. **They're in early access**, with a small number of design partners. Without access, you use the library alone. [Join the waitlist](https://www.linkhash.ai/#join) to ask for access. They are proprietary and not in this repository. This page says what each adds, and what you have without it.
 
 | Service | What it is | The library's side of it |
 |---|---|---|
@@ -52,7 +52,7 @@ Each part of a payment runs either in your agent's process or in a service. Ther
 - It keeps personal data, such as an AP2 mandate, beside the receipts and out of them. Only people allowed to see it can, and it can be erased. Without it, a receipt that carries a mandate carries it for good.
 - Whoever checks your receipts can get the right keys, and the address the publications come from, from the service.
 
-Once it opens, LinkHash will recommend the pay API for agents whose payments others will rely on.
+LinkHash recommends the pay API for agents whose payments others will rely on.
 
 ### Paying by Permit2 from a vault
 

@@ -433,7 +433,7 @@ Both checkout rails can do this: ACP, and UCP through Stripe's payment handler (
 
 - **From and to.** The token is issued from a PaymentMethod on your account to the merchant's Stripe profile (`profile_…`). `key` is your Stripe secret or restricted key.
 - **How much.** At most the session's total. `limit=` caps it lower, in minor units. The policy the client was attached with decides that limit before the token is issued, as it decides a delegated allowance. The limit becomes the receipt's `intent.maxMoney`. The token itself is never recorded.
-- **How long.** `expires_in` seconds, 900 unless you say otherwise, rounded up to the whole minute. Issued through LinkHash's hosted vault, which isn't open yet ([join the waitlist](https://www.linkhash.ai/#join)), it never lasts past the policy engine's approval, rounded up the same way.
+- **How long.** `expires_in` seconds, 900 unless you say otherwise, rounded up to the whole minute. Issued through LinkHash's hosted vault, which is in early access ([join the waitlist](https://www.linkhash.ai/#join)), it never lasts past the policy engine's approval, rounded up the same way.
 - **What it answers.** It returns complete's `payment_data`, `{"instrument": {"type": "card", "credential": {"type": "spt", "token": "spt_…"}}}`, with the other fields of `payment_data=` beside it. Provo adds the `handler_id` ACP requires when the session has one handler that is Stripe's. If it has several, give yours in `payment_data=`. `base_url=` points it at Stripe's API somewhere else, such as a stand-in.
 - **On UCP.** `ucp.issue_shared_payment_token` does the same for Stripe's handler. It issues to the profile the checkout's handler names, and returns the instrument's credential ([UCP](ucp.md)).
 

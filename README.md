@@ -26,6 +26,10 @@ Provo gives each payment a receipt signed with your key and linked to the receip
 
 **Status:** 0.1, alpha. The API may change.
 
+[![Watch the video: signed receipts for AI agent payments, in 77 seconds](https://img.youtube.com/vi/Cn0EpYUkuSs/maxresdefault.jpg)](https://www.youtube.com/watch?v=Cn0EpYUkuSs)
+
+*[Watch the video](https://www.youtube.com/watch?v=Cn0EpYUkuSs) (77 seconds, with captions): a quick tour. The payments in it are examples.*
+
 ## In a few lines
 
 Pay, then verify. This runs in [`examples/quickstart/`](examples/quickstart) after its first run has made the keys. Its local seller asks for 0.01 USDC and settles nothing, so you need no wallet or funds:
@@ -33,13 +37,31 @@ Pay, then verify. This runs in [`examples/quickstart/`](examples/quickstart) aft
 ```python
 from linkhash import provo
 
-import seller  # the quickstart's local x402 seller: it asks 0.01 USDC on Base Sepolia, and settles nothing
+import seller  # the quickstart's local x402 seller
 
-limits = provo.policy(policy_id="api-budget", max_per_tx={"USDC": "0.05"})
-rails = provo.setup("provo.json", policy=limits)  # x402, with your receipt key and your limits
-p = provo.pay(seller.start(), rails=rails, idempotency_key="report-1", prev_hash=None)
-report = provo.verify([r.to_dict() for r in p.receipts], [rails.signer.public_key()])
-print(p.receipts[-1].status, report.ok)  # the payment's last receipt, and whether every check held
+# 1. Set your limits, and load x402 with your receipt key.
+limits = provo.policy(
+    policy_id="api-budget",
+    max_per_tx={"USDC": "0.05"},
+)
+rails = provo.setup("provo.json", policy=limits)
+
+# 2. Pay. The seller asks for 0.01 USDC on Base Sepolia.
+p = provo.pay(
+    seller.start(),
+    rails=rails,
+    idempotency_key="report-1",
+    prev_hash=None,  # starts a new chain of receipts
+)
+
+# 3. Verify the receipts with your public key.
+report = provo.verify(
+    [r.to_dict() for r in p.receipts],
+    [rails.signer.public_key()],
+)
+
+# The last receipt's status, and whether every check held.
+print(p.receipts[-1].status, report.ok)
 ```
 
 It prints `settled True`. From the command line, anyone with your public key can check a whole file of receipts. Change one amount in it, and the check fails at that receipt:
@@ -82,13 +104,13 @@ Python 3.12 or later. Each rail's SDK is installed separately, at the version Pr
 
 ## Open library and hosted services
 
-The open library keeps your limits and your keys in the agent's process. That catches an honest mistake, but not an agent that misbehaves. LinkHash's hosted services, which aren't open yet, keep the decisions and the keys where the agent can't reach them. Everything in this library works without them. Once they open, moving to the policy engine and the vault takes their URL and an enrollment token from LinkHash, with nothing more to install: `provo.policy(url=…, enrollment_token=…, instance_key=…, instrument=…)` in place of your limits, and `provo.vault(url=…, policy=…, instrument=…)` for the payment keys.
+The open library keeps your limits and your keys in the agent's process. That catches an honest mistake, but not an agent that misbehaves. LinkHash's hosted services, which are in early access, keep the decisions and the keys where the agent can't reach them. Everything in this library works without them. With access, moving to the policy engine and the vault takes their URL and an enrollment token from LinkHash, with nothing more to install: `provo.policy(url=…, enrollment_token=…, instance_key=…, instrument=…)` in place of your limits, and `provo.vault(url=…, policy=…, instrument=…)` for the payment keys.
 
 - **The policy engine** decides every payment outside the agent, under one policy for a whole group of agents, and signs each decision. It can ask a person before a payment goes through.
 - **The payments vault** holds the payment keys away from the agent and signs only what the engine approved. It countersigns each payment before it is sent, and again once settled where the rail lets it, and anyone can check its countersignatures.
 - **The pay API** pays for a whole group of agents and keeps their receipts in one ledger. Agents call it through a client LinkHash provides with the service, which isn't part of this library.
 
-The library speaks to the policy engine and the vault over an [open protocol](specs/linkhash-service-protocol.md). [With LinkHash's services](docs/services.md) compares the library with and without them. Checking receipts never needs the services. [Join the waitlist](https://www.linkhash.ai/#join) and we'll notify you when they're ready.
+The library speaks to the policy engine and the vault over an [open protocol](specs/linkhash-service-protocol.md). [With LinkHash's services](docs/services.md) compares the library with and without them. Checking receipts never needs the services. [Join the waitlist](https://www.linkhash.ai/#join) to ask for access.
 
 ## Documentation
 

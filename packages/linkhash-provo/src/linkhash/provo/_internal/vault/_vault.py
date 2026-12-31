@@ -394,9 +394,9 @@ def vault(
 ) -> Vault:
     """Return the hosted vault that authorizes this agent's payments, for `setup(vault=...)` and the rails.
 
-    LinkHash's hosted vault isn't open yet. Join the waitlist at https://www.linkhash.ai/#join and we'll notify you
-    when it's ready. Until then, leave out `setup()`'s `vault=`: your agent signs with its own keys, and every rail
-    works without a vault.
+    LinkHash's hosted vault is in early access. Join the waitlist at https://www.linkhash.ai/#join to ask for access.
+    Without it, leave out `setup()`'s `vault=`: your agent signs with its own keys, and every rail works without a
+    vault.
 
     A vault authorizes only what the policy engine approved, so its policy is the engine's (`policy(url=...)`). Give
     `url` for a vault that holds the keys away from the agent, or `countersign_url` for one that checks and

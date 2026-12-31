@@ -102,7 +102,7 @@ The library names its rails in these places. `grep` for an existing rail's name 
 | `_internal/_caps.py` | The cap for one payment that the checkouts and cards share, with its one default |
 | `_internal/_money_back.py` | `check_refunds()` sends the rail's receipts to its `money_back()`, if it has one |
 | `_internal/_onchain.py` | For a rail that settles on-chain: where the transfer is read from the receipt |
-| `_internal/vault/` | For a rail that pays through LinkHash's hosted vault, which isn't open yet ([join the waitlist](https://www.linkhash.ai/#join)): the signer its SDK takes, which asks the vault to sign, in a module of its own such as `_wallets.py` or `_tempo.py`, and the kind of key `vault()` names for it in `_vault.py`. The vault's side is in [the protocol](../specs/linkhash-service-protocol.md#146-per-rail) |
+| `_internal/vault/` | For a rail that pays through LinkHash's hosted vault, which is in early access ([join the waitlist](https://www.linkhash.ai/#join)): the signer its SDK takes, which asks the vault to sign, in a module of its own such as `_wallets.py` or `_tempo.py`, and the kind of key `vault()` names for it in `_vault.py`. The vault's side is in [the protocol](../specs/linkhash-service-protocol.md#146-per-rail) |
 | `_internal/_install.py` | The SDK's pinned version, and the message that says how to install it |
 | `spec/_rail_checks.py` | `every_rail_checks()` lists the rail's `<Rail>Checks()`, which `verify()` and `provo verify` run by default. Without it the rail's own checks are skipped, and nothing says so |
 

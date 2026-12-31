@@ -85,7 +85,7 @@ What `apay()` takes, beside `rails=`:
 - **`policy=`, on `attach()`:** your own limits, each in one currency ([Your own limits](../limits.md)). The policy decides every payment through this client, before pympp signs anything.
   - It's required. Give `NO_POLICY` to pay with none, said outright.
   - A refusal raises `provo.PolicyBlocked`. Its `policy_blocked` receipt is on the error's payment, `e.payment.receipt`.
-  - LinkHash's hosted policy engine, `provo.policy(url=…)`, isn't open yet ([join the waitlist](https://www.linkhash.ai/#join)). It is awaited, so the event loop isn't held while it decides.
+  - LinkHash's hosted policy engine, `provo.policy(url=…)`, is in early access ([join the waitlist](https://www.linkhash.ai/#join)). It is awaited, so the event loop isn't held while it decides.
 - **`options="mpp"`:** pay only over MPP, whatever else the seller offers. With an MPP client alone, that's what happens anyway.
 - **A user's AP2 mandate** (`mandates=`) doesn't decide MPP payments. MPP carries no mandate, so your policy decides alone ([Everywhere else, your policy decides](../mandates.md#everywhere-else-your-policy-decides)).
 
@@ -216,7 +216,7 @@ mpp settled
 - **`attach()`'s options:**
   - `assets={address: (symbol, decimals)}`, for a token outside Provo's table. A challenge in a token whose decimals Provo doesn't know isn't paid.
   - `order_challenges` and `allowed_origins`, pympp's own, passed through.
-  - `vault=`, what `provo.vault()` made, to have LinkHash's hosted vault, which isn't open yet ([join the waitlist](https://www.linkhash.ai/#join)), check each Tempo payment before pympp sends it.
+  - `vault=`, what `provo.vault()` made, to have LinkHash's hosted vault, which is in early access ([join the waitlist](https://www.linkhash.ai/#join)), check each Tempo payment before pympp sends it.
   - Any other keyword goes to the `httpx.AsyncClient`, such as `timeout=60`. The transport's own keywords (`verify`, `cert`, `http2`, `limits`, `proxy`, …) go to the transport under pympp's.
   - Or give your own `transport=` to send through, with those settings on it. Passing both raises `TypeError`.
 - **Connections from a config.** `provo.setup(…, connections=…)` gives each call's MPP client a transport that its `SellerConnections` lends, through `lent()`. Connections to sellers then stay open between calls. Without it, each call opens its own.

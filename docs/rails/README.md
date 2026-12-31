@@ -87,7 +87,7 @@ Everything else is the rail's own SDK, as you use it now. How `attach` watches a
   The table is for clients you attach yourself. With rails from `provo.setup()`, `provo.pay()` pays every rail, in one list of options. A card is paid through its own sync client. Everything else is paid through the async clients, as `apay()` pays it, MPP too. `provo.quote()` prices MPP too. `apay()` and `aquote()` refuse a card with `TypeError`, before the seller is asked anything.
 
   What is awaited under `apay()`, so the event loop isn't held while it answers:
-  - For an x402 or MPP charge, LinkHash's hosted policy engine, given by address. Its hosted vault too, for x402. Neither is open yet ([join the waitlist](https://www.linkhash.ai/#join)). An MPP payment waits for the vault on the loop, except by its Stripe method.
+  - For an x402 or MPP charge, LinkHash's hosted policy engine, given by address. Its hosted vault too, for x402. Both are in early access ([join the waitlist](https://www.linkhash.ai/#join)). An MPP payment waits for the vault on the loop, except by its Stripe method.
   - For a UCP or ACP checkout through an async client, the policy engine too. It is awaited at the checkout's requests, its quote, its Stripe token step and the user's mandates (`await ucp.amandates()`).
 
   A card is sync. From asyncio, pay it with `await asyncio.to_thread(provo.pay, …)`. An MPP session's deposit that a vault signs or checks is decided inside the SDK's signer, on the loop ([In production](../production.md)).

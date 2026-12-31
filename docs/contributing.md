@@ -135,7 +135,7 @@ The TON and Mezo tests run the SDK's own facilitator locally, for tests only, be
 
 ## The clients of the hosted services
 
-`policy(url=…)` and `vault(url=…)` are clients of a hosted policy engine and a hosted vault, which aren't open yet ([join the waitlist](https://www.linkhash.ai/#join)), over [the service protocol](../specs/linkhash-service-protocol.md). They have one rule:
+`policy(url=…)` and `vault(url=…)` are clients of a hosted policy engine and a hosted vault, which are in early access ([join the waitlist](https://www.linkhash.ai/#join)), over [the service protocol](../specs/linkhash-service-protocol.md). They have one rule:
 
 - **A client may** put a request together, sign it, send it, pass on the answer and verify it.
 - **A client never** decides a payment, copies a service's rules or limits, or explains how a service checks a request. That is the service's own.

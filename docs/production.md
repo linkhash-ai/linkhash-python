@@ -21,7 +21,7 @@ Provo signs receipts with your receipt key. Your payment keys sign the x402 and 
 
 A remote signer isn't a vault. It keeps the key off the agent's host, but it signs whatever the agent asks. A vault checks each payment before it signs it.
 
-**A vault: `vault()`.** The vault is one of LinkHash's hosted services, which [aren't open yet](services.md). [Join the waitlist](https://www.linkhash.ai/#join) and we'll notify you when they're ready. Until then your agent signs with its own keys, your own policy decides each payment, and you leave out `setup()`'s `vault=`. The vault authorizes payments beside the policy engine that decides them: it signs, or lets through, only a payment the engine approved. So its policy is always the engine's, `policy(url=…)`, and a vault given a policy of your own is refused when it is made.
+**A vault: `vault()`.** The vault is one of LinkHash's hosted services, which [are in early access](services.md). [Join the waitlist](https://www.linkhash.ai/#join) to ask for access. Without access, your agent signs with its own keys, your own policy decides each payment, and you leave out `setup()`'s `vault=`. The vault authorizes payments beside the policy engine that decides them: it signs, or lets through, only a payment the engine approved. So its policy is always the engine's, `policy(url=…)`, and a vault given a policy of your own is refused when it is made.
 
 The vault countersigns either way: each payment it checks, before it is sent, and again once settled, on the rails whose settlement it can countersign. What you choose is who signs it, by which of two parameters you give the vault's address in. One vault can do both, so the address may be the same:
 

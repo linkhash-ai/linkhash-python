@@ -424,7 +424,7 @@ One anchor, covering all four receipts, with none left uncovered. Run it again a
 - **What isn't covered.** Receipts after the newest anchor aren't covered. `report.unanchored`, and the command line's `anchors:` line, say how many, every time. Anchor more often to keep that number small.
 - **Who it holds against.** An anchor holds against anyone but the key's holder. It is signed with your own receipt key, so whoever holds that key could remove receipts and sign new anchors to match. Anchors bind you too once they're somewhere you can't change, such as sent to whoever audits you, or published where nothing can be replaced.
 - **One receipt, shown to be in the chain.** `linkhash.core.prove_inclusion(window, anchor, receipt_id)` gives a short proof, about log2 of the window's size in hashes. `linkhash.core.included(receipt, proof, anchor, keys)` checks it. The checker needs only that receipt, the proof, the anchor and your public key.
-- **A vault's countersignature.** A service that keeps your receipts may have a vault countersign each anchor. (LinkHash's hosted services aren't open yet: [join the waitlist](https://www.linkhash.ai/#join).) That is a second party's signature that it saw the anchor, right after the one before. Whoever holds the receipt key can't make it.
+- **A vault's countersignature.** A service that keeps your receipts may have a vault countersign each anchor. (LinkHash's hosted services are in early access: [join the waitlist](https://www.linkhash.ai/#join).) That is a second party's signature that it saw the anchor, right after the one before. Whoever holds the receipt key can't make it.
   - It comes with the anchor, in `countersignatures`.
   - Give `verify` the vault's key, as `vaults=` or `--vault-key`, and it checks each one. It says how many receipts the countersigned anchors cover, in `report.witnessed` and the `witnessed:` line.
   - It needs no chain.
@@ -437,7 +437,7 @@ An anchor is signed with your own receipt key, so it holds against everyone but 
 
 A publishing service takes the newest anchor of each chain it serves, and hashes them all into one **top hash**. It writes that hash to a public chain, in one transaction, from an address it uses for nothing else. Once it is written, nobody can change a chain up to its published anchor without it showing. That holds for the service, and for the key's holder.
 
-Provo checks publications. It doesn't write them: a publishing service does. LinkHash's pay API, which isn't open yet, will be one. [Join the waitlist](https://www.linkhash.ai/#join) and we'll notify you when it's ready.
+Provo checks publications. It doesn't write them: a publishing service does. LinkHash's pay API, which is in early access, is one. [Join the waitlist](https://www.linkhash.ai/#join) to ask for access.
 
 The service gives you one **publication record** for each publication. The record carries your chain's proof that its anchor is under that publication's top hash. The proof shows nothing of any other chain. Keep the records beside the anchors, one JSON object per line.
 

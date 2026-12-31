@@ -685,9 +685,9 @@ def policy(
         credits: Money that came back on past payments outside Provo, by receipt id, as
             `provo.check_refunds(...).credits()` returns it.
         decider: Your own `Decider`, in place of the four rules above.
-        url: A policy engine's address. LinkHash's hosted policy engine isn't open yet: join the waitlist at
-            https://www.linkhash.ai/#join and we'll notify you when it's ready. The engine alone decides and counts, so
-            none of the parameters above may be given with it.
+        url: A policy engine's address. LinkHash's hosted policy engine is in early access: join the
+            waitlist at https://www.linkhash.ai/#join to ask for access. The engine alone decides and counts, so none
+            of the parameters above may be given with it.
         instance_key: With `url`: the file this agent's instance makes and keeps its key in, or a store of its keys
             (a `linkhash.core.services.InstanceKeys`, such as a KMS's), whose keys never leave it.
         enrollment_token: With `url`: the token an operator issued for this agent at the engine, or a function that

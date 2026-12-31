@@ -9,7 +9,7 @@ A **policy** puts your own limits on the payments an agent makes, on every rail.
 
 You make a policy once with `policy()`. Then you give it where your rails are set up, `provo.setup(config, policy=…)`, or where you attach a client, `attach(signer, client, policy=…)`. It decides every payment made through them.
 
-This is the **Policy** of the specs' [vocabulary](../specs/provo-vocabulary.md), checked by the library in your process. A policy can also be one that LinkHash's policy engine, which isn't open yet, holds and decides outside your process. `policy(url=…)` makes that kind from the engine's address ([A policy engine decides: `policy(url=…)`](#a-policy-engine-decides-policyurl)).
+This is the **Policy** of the specs' [vocabulary](../specs/provo-vocabulary.md), checked by the library in your process. A policy can also be one that LinkHash's policy engine, which is in early access, holds and decides outside your process. `policy(url=…)` makes that kind from the engine's address ([A policy engine decides: `policy(url=…)`](#a-policy-engine-decides-policyurl)).
 
 Your policy decides every payment first. That includes the UCP checkouts that the user's AP2 mandate also decides: the policy is the umbrella over the mandate ([Your policy, and the user's mandate](#your-policy-and-the-users-mandate)).
 
@@ -404,7 +404,7 @@ q-4 policy_blocked deny ['engine_error: TimeoutError'] local False
 
 ## A policy engine decides: `policy(url=…)`
 
-**LinkHash's policy engine** is a hosted service, apart from the agent, and isn't open yet ([With LinkHash's services](services.md)). [Join the waitlist](https://www.linkhash.ai/#join) and we'll notify you when it's ready. It holds **one policy for each group of agents**, written and signed by the group's people, and decides each payment an agent of the group puts to it.
+**LinkHash's policy engine** is a hosted service, apart from the agent, and is in early access ([With LinkHash's services](services.md)). [Join the waitlist](https://www.linkhash.ai/#join) to ask for access. It holds **one policy for each group of agents**, written and signed by the group's people, and decides each payment an agent of the group puts to it.
 
 `policy(url=…)` makes that policy yours to give, from the engine's address, in place of limits in your code. The library alone reaches the engine, with nothing more to install. It speaks to it over an open protocol ([the protocol](../specs/linkhash-service-protocol.md)).
 
@@ -487,7 +487,7 @@ True
 - **A replaced engine key still checks what it signed before.** A token by a key the engine retired checks only when it was issued before the retirement and lasts no longer than 300 seconds. A token by a key that leaked never checks.
 - **Only the engine's keys count.** An `enforce` decision whose token any other key issued, your own among them, fails. Whoever checks your receipts takes the engine's keys from the engine, not from you.
 
-**What it doesn't change.** An agent that still holds its wallet's key is stopped by the engine only in what goes through Provo. [What a local policy can't guarantee](#what-a-local-policy-cant-guarantee)'s first limit stands until LinkHash's hosted vault, which isn't open yet ([join the waitlist](https://www.linkhash.ai/#join)), holds the keys, with `vault(url=…, policy=limits, …)` ([Your keys, and where they should live](production.md#your-keys-and-where-they-should-live)).
+**What it doesn't change.** An agent that still holds its wallet's key is stopped by the engine only in what goes through Provo. [What a local policy can't guarantee](#what-a-local-policy-cant-guarantee)'s first limit stands until LinkHash's hosted vault, which is in early access ([join the waitlist](https://www.linkhash.ai/#join)), holds the keys, with `vault(url=…, policy=limits, …)` ([Your keys, and where they should live](production.md#your-keys-and-where-they-should-live)).
 
 **When the engine asks a person.** A policy can ask for a person's approval, and `pay()` then raises `ApprovalRequired`. Nobody tells the agent when a person has answered, so the agent asks:
 

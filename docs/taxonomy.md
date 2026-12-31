@@ -59,7 +59,7 @@ Everything signed names the key that signed it, by fingerprint. A reader is neve
 | **With a vault** | The service | The vault, which signs only what was approved; or the agent, with the vault checking each payment before it is sent | The agent | The verdicts, and the vault's countersignatures |
 | **Through a pay service** | The service | The vault | The pay service, for a whole group | Nothing of the agent's: it holds no payment key and writes no receipt |
 
-The library does the first row by itself. The others need services. LinkHash's hosted policy engine, vault and pay API, which aren't open yet, are one such set ([With LinkHash's services](services.md)). [Join the waitlist](https://www.linkhash.ai/#join) and we'll notify you when they're ready.
+The library does the first row by itself. The others need services. LinkHash's hosted policy engine, vault and pay API, which are in early access, are one such set ([With LinkHash's services](services.md)). [Join the waitlist](https://www.linkhash.ai/#join) to ask for access.
 
 ## The words, in one place
 
